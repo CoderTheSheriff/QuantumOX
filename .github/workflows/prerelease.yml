@@ -100,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-latest
             arch: apple-silicon
             label: m1-apple-silicon
           - os: macos-15-intel
