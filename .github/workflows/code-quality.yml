@@ -1,0 +1,52 @@
+name: Code Quality
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: code-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  strict-warnings:
+    name: Strict Warnings (${{ matrix.comp }} / ${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        comp: [gcc, clang]
+        arch: [x86-64-avx2, general-64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with -Werror
+        working-directory: src
+        run: make -j4 build ARCH=${{ matrix.arch }} COMP=${{ matrix.comp }} EMBED_NET=no EXTRACXXFLAGS="-Werror"
+
+  cppcheck:
+    name: Static Analysis (cppcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck
+
+      - name: Run cppcheck on src/
+        run: |
+          cppcheck --enable=warning,performance,portability \
+            --std=c++20 \
+            --inline-suppr \
+            --suppress=missingIncludeSystem \
+            --error-exitcode=1 \
+            src/
