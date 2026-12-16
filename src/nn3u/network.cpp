@@ -37,34 +37,6 @@
 #include <unistd.h>
 #endif
 
-namespace QuantumOX::NN3U {
-
-namespace {
-
-struct Network {
-    NetworkInfo info;
-    bool screlu = true;
-    bool use_pairwise = false;
-    bool residual_l2_l3 = false;
-    int ft_concat = 0;
-    int ft_stride = 0;
-    int l1_in_stride = 0;
-    int l2_in_stride = 0;
-    int l3_in_stride = 0;
-    int out_in_stride = 0;
-
-    AlignedBuffer<int16_t> ft_weight;
-    AlignedBuffer<int16_t> ft_bias;
-    AlignedBuffer<int16_t> l1_weight;
-    AlignedBuffer<int32_t> l1_bias;
-    AlignedBuffer<int16_t> l2_weight;
-    AlignedBuffer<int32_t> l2_bias;
-    AlignedBuffer<int16_t> l3_weight;
-    AlignedBuffer<int32_t> l3_bias;
-    AlignedBuffer<int16_t> out_weight;
-    AlignedBuffer<int32_t> out_bias;
-};
-
 #if defined(NN3U_EMBED_FILE)
 #if defined(__APPLE__)
 #define NN3U_SYM(x) "_" #x
@@ -95,6 +67,34 @@ __asm__(
     ".text\n"
 );
 #endif
+
+namespace QuantumOX::NN3U {
+
+namespace {
+
+struct Network {
+    NetworkInfo info;
+    bool screlu = true;
+    bool use_pairwise = false;
+    bool residual_l2_l3 = false;
+    int ft_concat = 0;
+    int ft_stride = 0;
+    int l1_in_stride = 0;
+    int l2_in_stride = 0;
+    int l3_in_stride = 0;
+    int out_in_stride = 0;
+
+    AlignedBuffer<int16_t> ft_weight;
+    AlignedBuffer<int16_t> ft_bias;
+    AlignedBuffer<int16_t> l1_weight;
+    AlignedBuffer<int32_t> l1_bias;
+    AlignedBuffer<int16_t> l2_weight;
+    AlignedBuffer<int32_t> l2_bias;
+    AlignedBuffer<int16_t> l3_weight;
+    AlignedBuffer<int32_t> l3_bias;
+    AlignedBuffer<int16_t> out_weight;
+    AlignedBuffer<int32_t> out_bias;
+};
 
 struct EvalCacheEntry {
     uint64_t key = 0;
