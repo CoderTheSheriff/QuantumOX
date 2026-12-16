@@ -41,11 +41,11 @@ jobs:
             arch: x86-64-avx2
             embed: "no"
           - name: macOS Clang (Apple Silicon)
-            os: macos-latest
+            os: macos-15
             comp: clang
             arch: apple-silicon
             embed: "no"
-          - name: Windows MinGW (AVX2)
+          - name: Windows UCRT64 (AVX2)
             os: windows-latest
             comp: gcc
             arch: x86-64-avx2
@@ -53,16 +53,16 @@ jobs:
             msys2: true
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup MSYS2 (Windows)
         if: matrix.msys2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc
             make
 
       - name: Build QuantumOX (Unix)
@@ -70,7 +70,7 @@ jobs:
         working-directory: src
         run: make -j4 build ARCH=${{ matrix.arch }} COMP=${{ matrix.comp }} EMBED_NET=${{ matrix.embed }}
 
-      - name: Build QuantumOX (Windows MinGW)
+      - name: Build QuantumOX (Windows UCRT64)
         if: matrix.msys2
         shell: msys2 {0}
         working-directory: src
@@ -94,7 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build with AddressSanitizer and UBSan
         working-directory: src

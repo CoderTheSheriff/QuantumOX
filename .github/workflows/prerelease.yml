@@ -32,7 +32,7 @@ jobs:
           - x86-64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build QuantumOX (${{ matrix.arch }})
         working-directory: src
@@ -48,7 +48,7 @@ jobs:
           tar -cvf quantumox-ubuntu-${{ matrix.arch }}.tar -C dist quantumox
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: quantumox-ubuntu-${{ matrix.arch }}
           path: quantumox-ubuntu-${{ matrix.arch }}.tar
@@ -67,7 +67,7 @@ jobs:
           - x86-64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install MinGW-w64
         run: |
@@ -88,7 +88,7 @@ jobs:
           (cd dist && zip -r ../quantumox-windows-${{ matrix.arch }}.zip quantumox)
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: quantumox-windows-${{ matrix.arch }}
           path: quantumox-windows-${{ matrix.arch }}.zip
@@ -100,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15
             arch: apple-silicon
             label: m1-apple-silicon
           - os: macos-15-intel
@@ -108,7 +108,7 @@ jobs:
             label: x86-64-avx2
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build QuantumOX (${{ matrix.arch }})
         working-directory: src
@@ -124,7 +124,7 @@ jobs:
           tar -cvf quantumox-macos-${{ matrix.label }}.tar -C dist quantumox
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: quantumox-macos-${{ matrix.label }}
           path: quantumox-macos-${{ matrix.label }}.tar
@@ -135,12 +135,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout full history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
