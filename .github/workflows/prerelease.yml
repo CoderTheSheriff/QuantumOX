@@ -1,0 +1,193 @@
+name: QuantumOX Dev Pre-Release
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".gitignore"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: quantumox-dev-prerelease-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - x86-64-avx512
+          - x86-64-bmi2
+          - x86-64-avx2
+          - x86-64-sse41-popcnt
+          - x86-64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build QuantumOX (${{ matrix.arch }})
+        working-directory: src
+        run: |
+          make -j"$(nproc)" build ARCH=${{ matrix.arch }} COMP=gcc EMBED_NET=yes
+          make strip
+
+      - name: Package Linux binary
+        run: |
+          mkdir -p dist/quantumox
+          cp src/quantumox dist/quantumox/quantumox-ubuntu-${{ matrix.arch }}
+          cp LICENSE README.md dist/quantumox/ 2>/dev/null || true
+          tar -cvf quantumox-ubuntu-${{ matrix.arch }}.tar -C dist quantumox
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quantumox-ubuntu-${{ matrix.arch }}
+          path: quantumox-ubuntu-${{ matrix.arch }}.tar
+
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - x86-64-avx512
+          - x86-64-bmi2
+          - x86-64-avx2
+          - x86-64-sse41-popcnt
+          - x86-64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix zip
+
+      - name: Build QuantumOX (${{ matrix.arch }})
+        working-directory: src
+        run: |
+          make -j"$(nproc)" build ARCH=${{ matrix.arch }} COMP=mingw EMBED_NET=yes
+          x86_64-w64-mingw32-strip quantumox.exe
+
+      - name: Package Windows binary
+        run: |
+          mkdir -p dist/quantumox
+          cp src/quantumox.exe dist/quantumox/quantumox-windows-${{ matrix.arch }}.exe
+          cp LICENSE README.md dist/quantumox/ 2>/dev/null || true
+          (cd dist && zip -r ../quantumox-windows-${{ matrix.arch }}.zip quantumox)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quantumox-windows-${{ matrix.arch }}
+          path: quantumox-windows-${{ matrix.arch }}.zip
+
+  build-macos:
+    name: Build macOS (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: apple-silicon
+            label: m1-apple-silicon
+          - os: macos-15-intel
+            arch: x86-64-avx2
+            label: x86-64-avx2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build QuantumOX (${{ matrix.arch }})
+        working-directory: src
+        run: |
+          make -j"$(sysctl -n hw.ncpu)" build ARCH=${{ matrix.arch }} COMP=clang EMBED_NET=yes
+          strip quantumox
+
+      - name: Package macOS binary
+        run: |
+          mkdir -p dist/quantumox
+          cp src/quantumox dist/quantumox/quantumox-macos-${{ matrix.label }}
+          cp LICENSE README.md dist/quantumox/ 2>/dev/null || true
+          tar -cvf quantumox-macos-${{ matrix.label }}.tar -C dist quantumox
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quantumox-macos-${{ matrix.label }}
+          path: quantumox-macos-${{ matrix.label }}.tar
+
+  publish-prerelease:
+    name: Publish Dev Pre-Release
+    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create pre-release notes and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DATE_STR=$(date -u +%Y%m%d)
+          SHORT_SHA="${GITHUB_SHA:0:8}"
+          TAG="quantumox-dev-${DATE_STR}-${SHORT_SHA}"
+          TITLE="QuantumOX dev-${DATE_STR}-${SHORT_SHA}"
+
+          PREV_TAG=$(git tag --list 'quantumox-dev-*' --sort=-creatordate | head -n 1 || true)
+          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
+            COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %h *%s*" -n 25)
+          else
+            COMMITS=$(git log -n 1 --pretty=format:"- %h *%s*")
+          fi
+
+          if [ -z "$COMMITS" ]; then
+            COMMITS=$(git log -n 1 --pretty=format:"- %h *%s*")
+          fi
+
+          cat <<EOF > release-notes.md
+          Precompiled binaries of the QuantumOX development version, built automatically on every commit.
+
+          > [!NOTE]
+          > For stable, thoroughly tested builds use the official releases.
+          > Pre-releases may contain bugs.
+
+          ## Commits
+
+          ${COMMITS}
+          [View all commits →](https://www.github.com/official-quantumox/QuantumOX/commits/master)
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+
+          gh release create "$TAG" release-assets/* \
+            --prerelease \
+            --title "$TITLE" \
+            --notes-file release-notes.md \
+            --target "${GITHUB_SHA}"
