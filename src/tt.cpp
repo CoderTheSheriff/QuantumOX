@@ -9,7 +9,17 @@
 #if defined(__linux__)
 #include <sys/mman.h>
 #elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
+#endif
+
+#if defined(_MSC_VER)
+#include <intrin.h>
 #endif
 
 namespace QuantumOX {
@@ -145,7 +155,11 @@ void TranspositionTable::new_search() {
 
 void TranspositionTable::prefetch(Key key) const {
     if (!table) return;
+#if defined(_MSC_VER)
+    _mm_prefetch(reinterpret_cast<const char*>(&table[key & mask]), _MM_HINT_T0);
+#elif defined(__GNUC__) || defined(__clang__)
     __builtin_prefetch(&table[key & mask]);
+#endif
 }
 
 bool TranspositionTable::probe(Key key, TTEntry& out) const {

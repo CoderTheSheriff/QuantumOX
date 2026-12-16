@@ -52,10 +52,10 @@ private:
     std::atomic<bool>& global_stop;
     SearchTables tables;
 
-    Move pv_table[MAX_PLY + 1][MAX_PLY + 1];
-    int pv_length[MAX_PLY + 1];
-    Score eval_stack[MAX_PLY + 1];
-    Move move_stack[MAX_PLY + 1];
+    Move pv_table[MAX_PLY + 1][MAX_PLY + 1]{};
+    int pv_length[MAX_PLY + 1]{};
+    Score eval_stack[MAX_PLY + 1]{};
+    Move move_stack[MAX_PLY + 1]{};
 
     uint64_t nodes;
     int seldepth;

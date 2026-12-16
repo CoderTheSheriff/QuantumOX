@@ -136,19 +136,24 @@ public:
         }
     }
 
+    void push_byte(uint8_t b) {
+        buf[buf_len++] = b;
+        ++total_bytes;
+        if (buf_len == 64) {
+            compress(buf);
+            buf_len = 0;
+        }
+    }
+
     std::string final_hex() {
         uint64_t total_bits = total_bytes * 8ULL;
-        uint8_t pad = 0x80u;
-        update(&pad, 1);
-        uint8_t zero = 0;
+        push_byte(0x80u);
         while (buf_len != 56) {
-            update(&zero, 1);
+            push_byte(0u);
         }
-        uint8_t len_be[8];
         for (int i = 0; i < 8; ++i) {
-            len_be[7 - i] = static_cast<uint8_t>((total_bits >> (i * 8)) & 0xFFu);
+            push_byte(static_cast<uint8_t>((total_bits >> ((7 - i) * 8)) & 0xFFu));
         }
-        update(len_be, 8);
 
         static constexpr char HEX[] = "0123456789abcdef";
         std::string out(64, '0');

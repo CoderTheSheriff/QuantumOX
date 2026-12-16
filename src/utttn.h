@@ -91,7 +91,7 @@ private:
     GameResult result;
     uint16_t fullmove;
     int ply_count;
-    StateInfo history[MAX_PLY];
+    StateInfo history[MAX_PLY]{};
 
     void recompute_hash();
 };

@@ -471,8 +471,9 @@ bool load_from_memory(const uint8_t* data, size_t size, const std::string& displ
 
 bool has_embedded() {
 #if defined(NN3U_EMBED_FILE)
-    return +g_embedded_nn3u_end > +g_embedded_nn3u_start &&
-           static_cast<size_t>(g_embedded_nn3u_end - g_embedded_nn3u_start) >= HEADER_SIZE;
+    const uintptr_t start_addr = reinterpret_cast<uintptr_t>(g_embedded_nn3u_start);
+    const uintptr_t end_addr = reinterpret_cast<uintptr_t>(g_embedded_nn3u_end);
+    return end_addr > start_addr && static_cast<size_t>(end_addr - start_addr) >= HEADER_SIZE;
 #else
     return false;
 #endif
@@ -481,7 +482,9 @@ bool has_embedded() {
 bool load_embedded() {
 #if defined(NN3U_EMBED_FILE)
     if (!has_embedded()) return false;
-    size_t sz = static_cast<size_t>(g_embedded_nn3u_end - g_embedded_nn3u_start);
+    const uintptr_t start_addr = reinterpret_cast<uintptr_t>(g_embedded_nn3u_start);
+    const uintptr_t end_addr = reinterpret_cast<uintptr_t>(g_embedded_nn3u_end);
+    const size_t sz = static_cast<size_t>(end_addr - start_addr);
     return parse_and_activate(g_embedded_nn3u_start, sz, DEFAULT_EVAL_FILE, true);
 #else
     return false;
