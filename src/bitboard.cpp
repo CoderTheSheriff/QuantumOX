@@ -8,6 +8,10 @@ uint8_t WIN_TABLE_3[512];
 uint8_t WIN_TABLE_4[65536];
 uint16_t THREAT_CELLS_3[512];
 uint16_t THREAT_CELLS_4[65536];
+uint8_t LINE_OCC_3[512];
+uint8_t LINE_ONE_3[512];
+uint8_t LINE_TWO_3[512];
+uint8_t CELL_WEIGHT_3[512];
 alignas(32) uint32_t WIN_MASKS_3[8];
 alignas(32) uint32_t WIN_MASKS_4[16];
 alignas(32) uint32_t WIN_MASKS_5[16];
@@ -56,20 +60,40 @@ void init() {
     build_win_masks(4, WIN_MASKS_4, 16);
     build_win_masks(5, WIN_MASKS_5, 16);
 
+    static constexpr uint8_t CELL_W3[9] = {3, 2, 3, 2, 4, 2, 3, 2, 3};
+
     for (uint32_t mask = 0; mask < 512; ++mask) {
         uint8_t w = 0;
         uint16_t tc = 0;
+        uint8_t locc = 0;
+        uint8_t lone = 0;
+        uint8_t ltwo = 0;
         for (int i = 0; i < 8; ++i) {
             uint32_t lm = WIN_MASKS_3[i];
-            uint32_t rem = lm & ~mask;
-            if (rem == 0u) {
-                w = 1;
-            } else if ((rem & (rem - 1u)) == 0u) {
-                tc |= static_cast<uint16_t>(rem);
+            uint32_t bits = mask & lm;
+            if (bits != 0u) {
+                locc |= static_cast<uint8_t>(1u << i);
+                int cnt = std::popcount(bits);
+                if (cnt == 1) {
+                    lone |= static_cast<uint8_t>(1u << i);
+                } else if (cnt == 2) {
+                    ltwo |= static_cast<uint8_t>(1u << i);
+                    tc |= static_cast<uint16_t>(lm & ~bits);
+                } else if (cnt == 3) {
+                    w = 1;
+                }
             }
+        }
+        uint8_t cw = 0;
+        for (int c = 0; c < 9; ++c) {
+            if ((mask >> c) & 1u) cw += CELL_W3[c];
         }
         WIN_TABLE_3[mask] = w;
         THREAT_CELLS_3[mask] = tc;
+        LINE_OCC_3[mask] = locc;
+        LINE_ONE_3[mask] = lone;
+        LINE_TWO_3[mask] = ltwo;
+        CELL_WEIGHT_3[mask] = cw;
     }
 
     for (uint32_t mask = 0; mask < 65536; ++mask) {

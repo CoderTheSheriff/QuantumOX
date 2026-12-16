@@ -126,27 +126,17 @@ void extract_both_perspectives_3x3(const Position& pos,
 
     for (int mb = 0; mb < 9; ++mb) {
         if ((closed_macro >> mb) & 1u) continue;
-        const uint32_t bx = own_boards[mb];
-        const uint32_t bo = opp_boards[mb];
+        const uint32_t bx = own_boards[mb] & 0x1FFu;
+        const uint32_t bo = opp_boards[mb] & 0x1FFu;
         if ((bx | bo) == 0u) continue;
-        int own_t = 0;
-        int opp_t = 0;
-        int own_live = 0;
-        int opp_live = 0;
-        for (int li = 0; li < 8; ++li) {
-            const uint32_t lm = Bitboards::WIN_MASKS_3[li];
-            const uint32_t lx = bx & lm;
-            const uint32_t lo = bo & lm;
-            if (lo == 0u) {
-                if (lx != 0u) {
-                    ++own_live;
-                    if (std::popcount(lx) == 2) ++own_t;
-                }
-            } else if (lx == 0u) {
-                ++opp_live;
-                if (std::popcount(lo) == 2) ++opp_t;
-            }
-        }
+
+        const uint32_t own_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[bo]) & 0xFFu;
+        const uint32_t opp_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[bx]) & 0xFFu;
+        const int own_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[bx]) & own_free);
+        const int own_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[bx]) & own_free);
+        const int opp_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[bo]) & opp_free);
+        const int opp_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[bo]) & opp_free);
+
         if (own_t >= 1) {
             stm_out[cs++] = local_own_t1_base + mb;
             nstm_out[cn++] = local_opp_t1_base + mb;
@@ -174,38 +164,21 @@ void extract_both_perspectives_3x3(const Position& pos,
         }
     }
 
-    int macro_own_t = 0;
-    int macro_opp_t = 0;
-    int macro_own_live = 0;
-    int macro_opp_live = 0;
-    bool own_imminent = false;
-    bool opp_imminent = false;
-    const uint32_t dead_for_own = opp_macro | draw_macro;
-    const uint32_t dead_for_opp = own_macro | draw_macro;
+    const uint32_t own_m = own_macro & 0x1FFu;
+    const uint32_t opp_m = opp_macro & 0x1FFu;
+    const uint32_t dead_for_own = (opp_macro | draw_macro) & 0x1FFu;
+    const uint32_t dead_for_opp = (own_macro | draw_macro) & 0x1FFu;
 
-    for (int li = 0; li < 8; ++li) {
-        const uint32_t lm = Bitboards::WIN_MASKS_3[li];
-        if ((dead_for_own & lm) == 0u) {
-            const uint32_t lx = own_macro & lm;
-            if (lx != 0u) {
-                ++macro_own_live;
-                if (std::popcount(lx) == 2) {
-                    ++macro_own_t;
-                    if (((lm & ~own_macro) & local_own_threat_mask) != 0u) own_imminent = true;
-                }
-            }
-        }
-        if ((dead_for_opp & lm) == 0u) {
-            const uint32_t lo = opp_macro & lm;
-            if (lo != 0u) {
-                ++macro_opp_live;
-                if (std::popcount(lo) == 2) {
-                    ++macro_opp_t;
-                    if (((lm & ~opp_macro) & local_opp_threat_mask) != 0u) opp_imminent = true;
-                }
-            }
-        }
-    }
+    const uint32_t m_own_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[dead_for_own]) & 0xFFu;
+    const uint32_t m_opp_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[dead_for_opp]) & 0xFFu;
+
+    const int macro_own_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[own_m]) & m_own_free);
+    const int macro_own_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[own_m]) & m_own_free);
+    const int macro_opp_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[opp_m]) & m_opp_free);
+    const int macro_opp_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[opp_m]) & m_opp_free);
+
+    const bool own_imminent = ((static_cast<uint32_t>(Bitboards::THREAT_CELLS_3[own_m]) & ~dead_for_own) & local_own_threat_mask) != 0u;
+    const bool opp_imminent = ((static_cast<uint32_t>(Bitboards::THREAT_CELLS_3[opp_m]) & ~dead_for_opp) & local_opp_threat_mask) != 0u;
 
     if (macro_own_t >= 1) {
         stm_out[cs++] = macro_threat_base + 0;
@@ -360,43 +333,73 @@ int extract_perspective_features(const Position& pos, int perspective, int32_t* 
     uint32_t local_own_threat_mask = 0;
     uint32_t local_opp_threat_mask = 0;
 
-    for (int mb = 0; mb < n2; ++mb) {
-        if ((closed_macro >> mb) & 1u) continue;
-        const uint32_t bx = own_boards[mb];
-        const uint32_t bo = opp_boards[mb];
-        if ((bx | bo) == 0u) continue;
-        int own_t = 0;
-        int opp_t = 0;
-        int own_live = 0;
-        int opp_live = 0;
-        for (int li = 0; li < line_count; ++li) {
-            const uint32_t lm = lines[li];
-            const uint32_t lx = bx & lm;
-            const uint32_t lo = bo & lm;
-            if (lo == 0u) {
-                if (lx != 0u) {
-                    ++own_live;
-                    if (std::popcount(lx) == need) ++own_t;
-                }
-            } else if (lx == 0u) {
-                ++opp_live;
-                if (std::popcount(lo) == need) ++opp_t;
+    if (gid == 0) {
+        for (int mb = 0; mb < 9; ++mb) {
+            if ((closed_macro >> mb) & 1u) continue;
+            const uint32_t bx = own_boards[mb] & 0x1FFu;
+            const uint32_t bo = opp_boards[mb] & 0x1FFu;
+            if ((bx | bo) == 0u) continue;
+            const uint32_t own_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[bo]) & 0xFFu;
+            const uint32_t opp_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[bx]) & 0xFFu;
+            const int own_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[bx]) & own_free);
+            const int own_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[bx]) & own_free);
+            const int opp_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[bo]) & opp_free);
+            const int opp_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[bo]) & opp_free);
+            if (own_t >= 1) {
+                out[count++] = local_own_t1_base + mb;
+                local_own_threat_mask |= 1u << mb;
+                if (own_t >= 2) out[count++] = local_own_fork_base + mb;
+            }
+            if (opp_t >= 1) {
+                out[count++] = local_opp_t1_base + mb;
+                local_opp_threat_mask |= 1u << mb;
+                if (opp_t >= 2) out[count++] = local_opp_fork_base + mb;
+            }
+            if (own_live > opp_live) {
+                out[count++] = local_own_dom_base + mb;
+            } else if (opp_live > own_live) {
+                out[count++] = local_opp_dom_base + mb;
             }
         }
-        if (own_t >= 1) {
-            out[count++] = local_own_t1_base + mb_off + mb;
-            local_own_threat_mask |= 1u << mb;
-            if (own_t >= 2) out[count++] = local_own_fork_base + mb_off + mb;
-        }
-        if (opp_t >= 1) {
-            out[count++] = local_opp_t1_base + mb_off + mb;
-            local_opp_threat_mask |= 1u << mb;
-            if (opp_t >= 2) out[count++] = local_opp_fork_base + mb_off + mb;
-        }
-        if (own_live > opp_live) {
-            out[count++] = local_own_dom_base + mb_off + mb;
-        } else if (opp_live > own_live) {
-            out[count++] = local_opp_dom_base + mb_off + mb;
+    } else {
+        for (int mb = 0; mb < n2; ++mb) {
+            if ((closed_macro >> mb) & 1u) continue;
+            const uint32_t bx = own_boards[mb];
+            const uint32_t bo = opp_boards[mb];
+            if ((bx | bo) == 0u) continue;
+            int own_t = 0;
+            int opp_t = 0;
+            int own_live = 0;
+            int opp_live = 0;
+            for (int li = 0; li < line_count; ++li) {
+                const uint32_t lm = lines[li];
+                const uint32_t lx = bx & lm;
+                const uint32_t lo = bo & lm;
+                if (lo == 0u) {
+                    if (lx != 0u) {
+                        ++own_live;
+                        if (std::popcount(lx) == need) ++own_t;
+                    }
+                } else if (lx == 0u) {
+                    ++opp_live;
+                    if (std::popcount(lo) == need) ++opp_t;
+                }
+            }
+            if (own_t >= 1) {
+                out[count++] = local_own_t1_base + mb_off + mb;
+                local_own_threat_mask |= 1u << mb;
+                if (own_t >= 2) out[count++] = local_own_fork_base + mb_off + mb;
+            }
+            if (opp_t >= 1) {
+                out[count++] = local_opp_t1_base + mb_off + mb;
+                local_opp_threat_mask |= 1u << mb;
+                if (opp_t >= 2) out[count++] = local_opp_fork_base + mb_off + mb;
+            }
+            if (own_live > opp_live) {
+                out[count++] = local_own_dom_base + mb_off + mb;
+            } else if (opp_live > own_live) {
+                out[count++] = local_opp_dom_base + mb_off + mb;
+            }
         }
     }
 
@@ -409,25 +412,40 @@ int extract_perspective_features(const Position& pos, int perspective, int32_t* 
     const uint32_t dead_for_own = opp_macro | draw_macro;
     const uint32_t dead_for_opp = own_macro | draw_macro;
 
-    for (int li = 0; li < line_count; ++li) {
-        const uint32_t lm = lines[li];
-        if ((dead_for_own & lm) == 0u) {
-            const uint32_t lx = own_macro & lm;
-            if (lx != 0u) {
-                ++macro_own_live;
-                if (std::popcount(lx) == need) {
-                    ++macro_own_t;
-                    if (((lm & ~own_macro) & local_own_threat_mask) != 0u) own_imminent = true;
+    if (gid == 0) {
+        const uint32_t own_m = own_macro & 0x1FFu;
+        const uint32_t opp_m = opp_macro & 0x1FFu;
+        const uint32_t d_own = dead_for_own & 0x1FFu;
+        const uint32_t d_opp = dead_for_opp & 0x1FFu;
+        const uint32_t m_own_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[d_own]) & 0xFFu;
+        const uint32_t m_opp_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[d_opp]) & 0xFFu;
+        macro_own_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[own_m]) & m_own_free);
+        macro_own_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[own_m]) & m_own_free);
+        macro_opp_live = std::popcount(static_cast<uint32_t>(Bitboards::LINE_OCC_3[opp_m]) & m_opp_free);
+        macro_opp_t = std::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[opp_m]) & m_opp_free);
+        own_imminent = ((static_cast<uint32_t>(Bitboards::THREAT_CELLS_3[own_m]) & ~d_own) & local_own_threat_mask) != 0u;
+        opp_imminent = ((static_cast<uint32_t>(Bitboards::THREAT_CELLS_3[opp_m]) & ~d_opp) & local_opp_threat_mask) != 0u;
+    } else {
+        for (int li = 0; li < line_count; ++li) {
+            const uint32_t lm = lines[li];
+            if ((dead_for_own & lm) == 0u) {
+                const uint32_t lx = own_macro & lm;
+                if (lx != 0u) {
+                    ++macro_own_live;
+                    if (std::popcount(lx) == need) {
+                        ++macro_own_t;
+                        if (((lm & ~own_macro) & local_own_threat_mask) != 0u) own_imminent = true;
+                    }
                 }
             }
-        }
-        if ((dead_for_opp & lm) == 0u) {
-            const uint32_t lo = opp_macro & lm;
-            if (lo != 0u) {
-                ++macro_opp_live;
-                if (std::popcount(lo) == need) {
-                    ++macro_opp_t;
-                    if (((lm & ~opp_macro) & local_opp_threat_mask) != 0u) opp_imminent = true;
+            if ((dead_for_opp & lm) == 0u) {
+                const uint32_t lo = opp_macro & lm;
+                if (lo != 0u) {
+                    ++macro_opp_live;
+                    if (std::popcount(lo) == need) {
+                        ++macro_opp_t;
+                        if (((lm & ~opp_macro) & local_opp_threat_mask) != 0u) opp_imminent = true;
+                    }
                 }
             }
         }

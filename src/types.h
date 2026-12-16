@@ -9,7 +9,11 @@
 namespace QuantumOX {
 
 inline constexpr const char* ENGINE_NAME = "QuantumOX";
+#if defined(QUANTUMOX_VERSION)
+inline constexpr const char* ENGINE_VERSION = QUANTUMOX_VERSION;
+#else
 inline constexpr const char* ENGINE_VERSION = "1.0.0";
+#endif
 inline constexpr const char* ENGINE_AUTHOR = "CoderTheSheriff";
 
 enum GridSize : uint8_t {

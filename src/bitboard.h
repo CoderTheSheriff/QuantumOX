@@ -6,7 +6,7 @@
 #include <bit>
 #include <cstdint>
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__AVX512F__) || defined(__BMI2__)
 #include <immintrin.h>
 #elif defined(__SSE2__)
 #include <emmintrin.h>
@@ -20,6 +20,10 @@ extern uint8_t WIN_TABLE_3[512];
 extern uint8_t WIN_TABLE_4[65536];
 extern uint16_t THREAT_CELLS_3[512];
 extern uint16_t THREAT_CELLS_4[65536];
+extern uint8_t LINE_OCC_3[512];
+extern uint8_t LINE_ONE_3[512];
+extern uint8_t LINE_TWO_3[512];
+extern uint8_t CELL_WEIGHT_3[512];
 alignas(32) extern uint32_t WIN_MASKS_3[8];
 alignas(32) extern uint32_t WIN_MASKS_4[16];
 alignas(32) extern uint32_t WIN_MASKS_5[16];
@@ -50,11 +54,15 @@ inline int pop_lsb(uint32_t& x) {
 }
 
 inline int nth_bit(uint32_t mask, int n) {
+#if defined(USE_PEXT) && defined(__BMI2__)
+    return std::countr_zero(_pdep_u32(1u << n, mask));
+#else
     while (n > 0) {
         mask &= mask - 1;
         --n;
     }
     return std::countr_zero(mask);
+#endif
 }
 
 inline bool has_won_3(uint32_t mask) {
@@ -111,6 +119,27 @@ inline uint32_t winning_cells(uint32_t own, uint32_t occ, uint32_t full_mask, in
     if (empty == 0u) return 0u;
     if (n == 3) return static_cast<uint32_t>(THREAT_CELLS_3[own & 0x1FFu]) & empty;
     if (n == 4) return static_cast<uint32_t>(THREAT_CELLS_4[own & 0xFFFFu]) & empty;
+#if defined(__AVX2__)
+    const __m256i vown = _mm256_set1_epi32(static_cast<int>(own));
+    const __m256i vemp = _mm256_set1_epi32(static_cast<int>(empty));
+    const __m256i vone = _mm256_set1_epi32(1);
+    const __m256i vzero = _mm256_setzero_si256();
+    const __m256i m0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(WIN_MASKS_5));
+    const __m256i m1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(WIN_MASKS_5 + 8));
+    const __m256i rem0 = _mm256_andnot_si256(vown, m0);
+    const __m256i rem1 = _mm256_andnot_si256(vown, m1);
+    const __m256i pow0 = _mm256_cmpeq_epi32(_mm256_and_si256(rem0, _mm256_sub_epi32(rem0, vone)), vzero);
+    const __m256i pow1 = _mm256_cmpeq_epi32(_mm256_and_si256(rem1, _mm256_sub_epi32(rem1, vone)), vzero);
+    const __m256i hit0 = _mm256_and_si256(_mm256_and_si256(rem0, pow0), vemp);
+    const __m256i hit1 = _mm256_and_si256(_mm256_and_si256(rem1, pow1), vemp);
+    const __m256i combined = _mm256_or_si256(hit0, hit1);
+    __m128i lo = _mm256_castsi256_si128(combined);
+    __m128i hi = _mm256_extracti128_si256(combined, 1);
+    __m128i r = _mm_or_si128(lo, hi);
+    r = _mm_or_si128(r, _mm_shuffle_epi32(r, 0x4E));
+    r = _mm_or_si128(r, _mm_shuffle_epi32(r, 0xB1));
+    return static_cast<uint32_t>(_mm_cvtsi128_si32(r));
+#else
     uint32_t res = 0u;
     for (int i = 0; i < 12; ++i) {
         uint32_t lm = WIN_MASKS_5[i];
@@ -120,6 +149,7 @@ inline uint32_t winning_cells(uint32_t own, uint32_t occ, uint32_t full_mask, in
         }
     }
     return res;
+#endif
 }
 
 inline void compute_occupancy_all(const uint32_t* x, const uint32_t* o, uint32_t* occ) {

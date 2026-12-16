@@ -113,6 +113,41 @@ inline LocalSummary eval_subboard(uint32_t own, uint32_t opp, int n, const GridE
     uint32_t occ = own | opp;
     if (occ == 0u) return out;
 
+    if (n == 3) {
+        const uint32_t om = own & 0x1FFu;
+        const uint32_t em = opp & 0x1FFu;
+        const uint32_t own_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[em]) & 0xFFu;
+        const uint32_t opp_free = static_cast<uint32_t>(~Bitboards::LINE_OCC_3[om]) & 0xFFu;
+
+        const int own_1 = Bitboards::popcount(static_cast<uint32_t>(Bitboards::LINE_ONE_3[om]) & own_free);
+        const int own_2 = Bitboards::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[om]) & own_free);
+        const int opp_1 = Bitboards::popcount(static_cast<uint32_t>(Bitboards::LINE_ONE_3[em]) & opp_free);
+        const int opp_2 = Bitboards::popcount(static_cast<uint32_t>(Bitboards::LINE_TWO_3[em]) & opp_free);
+
+        out.own_threats = own_2;
+        out.opp_threats = opp_2;
+        out.own_threat_cells = static_cast<uint32_t>(Bitboards::THREAT_CELLS_3[om]) & ~em;
+        out.opp_threat_cells = static_cast<uint32_t>(Bitboards::THREAT_CELLS_3[em]) & ~om;
+
+        const int own_live = own_1 + own_2;
+        const int opp_live = opp_1 + opp_2;
+
+        out.score = (own_1 - opp_1) * 5 + (own_2 - opp_2) * 42 + (own_live - opp_live) * 3
+                  + (static_cast<int>(Bitboards::CELL_WEIGHT_3[om]) - static_cast<int>(Bitboards::CELL_WEIGHT_3[em])) * 3;
+
+        const int own_fork = Bitboards::popcount(out.own_threat_cells);
+        const int opp_fork = Bitboards::popcount(out.opp_threat_cells);
+        if (own_fork >= 2) {
+            out.score += 68 + 24 * (own_fork - 2);
+            if (opp_2 == 0) out.score += 65;
+        }
+        if (opp_fork >= 2) {
+            out.score -= 68 + 24 * (opp_fork - 2);
+            if (own_2 == 0) out.score -= 65;
+        }
+        return out;
+    }
+
     int own_live = 0;
     int opp_live = 0;
 

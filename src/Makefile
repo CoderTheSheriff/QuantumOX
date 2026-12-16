@@ -31,6 +31,7 @@ EVALHASH := 4311a617a415f2e1
 EVALFILE := $(EVALHASH).nn3u
 EVALURL := https://raw.githubusercontent.com/CoderTheSheriff/nn3u-networks/main/$(EVALFILE)
 EMBED_NET ?= yes
+VERSION ?=
 
 SRCS := benchmark.cpp bitboard.cpp evaluate.cpp main.cpp movegen.cpp movepicker.cpp nn3u/features/features.cpp nn3u/network.cpp search.cpp thread.cpp timeman.cpp tt.cpp u3p.cpp utttn.cpp
 HEADERS := benchmark.h bitboard.h evaluate.h move.h movegen.h movepicker.h nn3u.h nn3u/nn3u.h nn3u/nn3u_common.h nn3u/simd.h nn3u/activations.h nn3u/accumulator.h nn3u/layers.h nn3u/features/features.h search.h thread.h timeman.h tt.h types.h u3p.h utttn.h
@@ -148,6 +149,10 @@ CXXFLAGS := -std=c++20 -Wall -Wextra -Wcast-qual -fno-rtti $(SIMD_FLAGS) $(SIMD_
 DEPENDFLAGS := -std=c++20 $(SIMD_DEFS)
 LDFLAGS := -pthread
 
+ifneq ($(VERSION),)
+	CXXFLAGS += -DQUANTUMOX_VERSION=\"$(VERSION)\"
+endif
+
 ifeq ($(optimize),yes)
 	CXXFLAGS += -O3 -funroll-loops -fomit-frame-pointer -fno-math-errno -fstrict-aliasing -ftree-vectorize -fvisibility=hidden -DNDEBUG
 	ifeq ($(COMP),gcc)
@@ -192,8 +197,8 @@ help:
 	@echo "QuantumOX 1.0.0 Build System"
 	@echo ""
 	@echo "Usage:"
-	@echo "  make -j build [ARCH=arch] [COMP=gcc|clang|mingw|icx]"
-	@echo "  make -j profile-build [ARCH=arch] [COMP=gcc|clang]"
+	@echo "  make -j build [ARCH=arch] [COMP=gcc|clang|mingw|icx] [VERSION=ver]"
+	@echo "  make -j profile-build [ARCH=arch] [COMP=gcc|clang] [VERSION=ver]"
 	@echo ""
 	@echo "Targets:"
 	@echo "  help           Show build instructions and supported architectures"
@@ -220,6 +225,7 @@ config-sanity:
 	@echo "  BITS:       $(BITS)"
 	@echo "  HOST_OS:    $(HOST_OS)"
 	@echo "  TARGET_WIN: $(TARGET_WIN)"
+	@echo "  VERSION:    $(if $(VERSION),$(VERSION),default)"
 	@echo "  CXXFLAGS:   $(CXXFLAGS)"
 	@echo "  LDFLAGS:    $(LDFLAGS)"
 	@echo ""
@@ -234,21 +240,21 @@ profile-build: config-sanity
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean profileclean
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) net
 	@echo "Step 1/4: Building PGO instrumented binary..."
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) pgo-generate
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) pgo-generate
 	@echo "Step 2/4: Running PGO benchmark..."
 	$(PGOBENCH) > PGOBENCH.out 2>&1
 	tail -n 4 PGOBENCH.out
 	@echo "Step 3/4: Building final PGO optimized binary..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) pgo-use
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) pgo-use
 	@echo "Step 4/4: Cleaning profile data..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) profileclean
 
 pgo-generate:
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) EXTRACXXFLAGS='-fprofile-generate=profdir' EXTRALDFLAGS='-lgcov' all
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EXTRACXXFLAGS='-fprofile-generate=profdir' EXTRALDFLAGS='-lgcov' all
 
 pgo-use:
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) EXTRACXXFLAGS='-fprofile-use=profdir -fno-peel-loops -fno-tracer' EXTRALDFLAGS='-lgcov' all
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EXTRACXXFLAGS='-fprofile-use=profdir -fno-peel-loops -fno-tracer' EXTRALDFLAGS='-lgcov' all
 
 net:
 	@validate_nn3u() { \
