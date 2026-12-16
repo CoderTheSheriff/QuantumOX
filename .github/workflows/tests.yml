@@ -41,7 +41,7 @@ jobs:
             arch: x86-64-avx2
             embed: "no"
           - name: macOS Clang (Apple Silicon)
-            os: macos-15
+            os: macos-latest
             comp: clang
             arch: apple-silicon
             embed: "no"
