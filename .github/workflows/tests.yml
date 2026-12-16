@@ -1,0 +1,107 @@
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu GCC (AVX2)
+            os: ubuntu-latest
+            comp: gcc
+            arch: x86-64-avx2
+            embed: "no"
+          - name: Ubuntu GCC (SSE4.1)
+            os: ubuntu-latest
+            comp: gcc
+            arch: x86-64-sse41-popcnt
+            embed: "no"
+          - name: Ubuntu GCC (Scalar)
+            os: ubuntu-latest
+            comp: gcc
+            arch: general-64
+            embed: "no"
+          - name: Ubuntu Clang (AVX2)
+            os: ubuntu-latest
+            comp: clang
+            arch: x86-64-avx2
+            embed: "no"
+          - name: macOS Clang (Apple Silicon)
+            os: macos-14
+            comp: clang
+            arch: apple-silicon
+            embed: "no"
+          - name: Windows MinGW (AVX2)
+            os: windows-latest
+            comp: gcc
+            arch: x86-64-avx2
+            embed: "no"
+            msys2: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (Windows)
+        if: matrix.msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            make
+
+      - name: Build QuantumOX (Unix)
+        if: "!matrix.msys2"
+        working-directory: src
+        run: make -j4 build ARCH=${{ matrix.arch }} COMP=${{ matrix.comp }} EMBED_NET=${{ matrix.embed }}
+
+      - name: Build QuantumOX (Windows MinGW)
+        if: matrix.msys2
+        shell: msys2 {0}
+        working-directory: src
+        run: make -j4 build ARCH=${{ matrix.arch }} COMP=${{ matrix.comp }} EMBED_NET=${{ matrix.embed }}
+
+      - name: Run Python test suite
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            python tests/run_tests.py ./src/quantumox.exe
+          else
+            python3 tests/run_tests.py ./src/quantumox
+          fi
+        shell: bash
+
+      - name: Run bench signature check
+        if: "!matrix.msys2"
+        run: bash tests/signature.sh ./src/quantumox 5
+
+  sanitizers:
+    name: ASan + UBSan (Ubuntu GCC)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with AddressSanitizer and UBSan
+        working-directory: src
+        run: make -j4 build ARCH=x86-64-avx2 COMP=gcc optimize=no debug=yes sanitize=address,undefined EMBED_NET=no
+
+      - name: Run test suite under sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: python3 tests/run_tests.py ./src/quantumox
