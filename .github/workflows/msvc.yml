@@ -1,0 +1,49 @@
+name: MSVC Build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: msvc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  msvc:
+    name: MSVC x64 (${{ matrix.label }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: AVX2
+            arch_flag: /arch:AVX2
+          - label: Scalar
+            arch_flag: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile with MSVC
+        shell: cmd
+        working-directory: src
+        run: |
+          cl /nologo /std:c++20 /O2 /EHsc /GR- /W3 /DNDEBUG ${{ matrix.arch_flag }} ^
+            benchmark.cpp bitboard.cpp evaluate.cpp main.cpp movegen.cpp movepicker.cpp ^
+            nn3u\features\features.cpp nn3u\network.cpp ^
+            search.cpp thread.cpp timeman.cpp tt.cpp u3p.cpp utttn.cpp ^
+            /Fe:quantumox.exe
+
+      - name: Run test suite
+        shell: bash
+        run: python tests/run_tests.py ./src/quantumox.exe
