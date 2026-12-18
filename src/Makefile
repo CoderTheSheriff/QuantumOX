@@ -29,7 +29,7 @@ PGOBENCH ?= ./$(EXE) bench
 
 EVALHASH := 4311a617a415f2e1
 EVALFILE := $(EVALHASH).nn3u
-EVALURL := https://raw.githubusercontent.com/CoderTheSheriff/nn3u-networks/main/$(EVALFILE)
+EVALURL := https://raw.githubusercontent.com/official-quantumox/networks/main/$(EVALFILE)
 EMBED_NET ?= yes
 VERSION ?=
 

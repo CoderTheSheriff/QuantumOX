@@ -538,7 +538,7 @@ bool download_and_load(const std::string& network_spec, std::string& out_error) 
     }
 
     namespace fs = std::filesystem;
-    std::string url = "https://raw.githubusercontent.com/CoderTheSheriff/nn3u-networks/main/" + name;
+    std::string url = "https://raw.githubusercontent.com/official-quantumox/networks/main/" + name;
     fs::path dst = fs::path(name);
     fs::path tmp = fs::path(name + ".download.tmp");
 
@@ -564,7 +564,7 @@ bool download_and_load(const std::string& network_spec, std::string& out_error) 
 
     if (rc != 0 || !fs::exists(tmp, ec)) {
         fs::remove(tmp, ec);
-        out_error = "Failed to download " + name + " from https://github.com/CoderTheSheriff/nn3u-networks/blob/main/" + name;
+        out_error = "Failed to download " + name + " from https://github.com/official-quantumox/networks/blob/main/" + name;
         return false;
     }
 
