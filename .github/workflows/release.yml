@@ -225,6 +225,8 @@ jobs:
     name: Attach PGO Artifacts to Release
     needs: [setup, build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all build artifacts
         uses: actions/download-artifact@v8
@@ -240,4 +242,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ needs.setup.outputs.tag }}" release-assets/* --clobber
+          gh release upload "${{ needs.setup.outputs.tag }}" release-assets/* --clobber --repo "${{ github.repository }}"
