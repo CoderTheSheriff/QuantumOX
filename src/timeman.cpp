@@ -31,31 +31,43 @@ void TimeManager::compute_limits(const Position& pos, const TimeParams& params, 
     }
 
     int64_t usable = std::max<int64_t>(1, my_time - overhead);
-    int moves_left = params.mtg;
+    int64_t reserve = std::min<int64_t>(usable / 12, std::max<int64_t>(40, overhead * 2));
+    int64_t safe_usable = std::max<int64_t>(1, usable - reserve);
+
     int played = pos.total_marks();
-    int total_est = (pos.grid_size() == GRID_3X3) ? 54 : (pos.grid_size() == GRID_4X4 ? 136 : 272);
+    int total_est = (pos.grid_size() == GRID_3X3) ? 58 : (pos.grid_size() == GRID_4X4 ? 140 : 280);
+    int moves_left = params.mtg;
 
     if (moves_left <= 0) {
-        int rem_plies = std::max(14, total_est - played);
-        moves_left = std::max(8, (rem_plies + 1) / 2);
+        int rem_plies = std::max(18, total_est - played);
+        moves_left = std::clamp((rem_plies + 1) / 2, 10, (pos.grid_size() == GRID_3X3) ? 26 : 36);
+    } else {
+        moves_left = std::max(1, moves_left);
     }
 
-    int64_t base = usable / static_cast<int64_t>(moves_left);
-    int64_t inc_bonus = (my_inc * 3) / 4;
+    int64_t base = safe_usable / static_cast<int64_t>(moves_left);
+    int64_t inc_bonus = (my_inc * 75) / 100;
+    if (safe_usable < my_inc * 2) {
+        inc_bonus = (my_inc * 50) / 100;
+    }
     int64_t opt = base + inc_bonus;
 
     int phase_pct = (played * 100) / total_est;
-    if (phase_pct >= 20 && phase_pct <= 60) {
+    if (phase_pct < 12) {
+        opt = (opt * 70) / 100;
+    } else if (phase_pct >= 20 && phase_pct <= 65) {
         opt = (opt * 115) / 100;
-    } else if (phase_pct < 10) {
-        opt = (opt * 85) / 100;
+    } else if (phase_pct > 75) {
+        opt = (opt * 80) / 100;
     }
 
-    int64_t max_soft = std::max<int64_t>(1, (usable * 3) / 5);
-    int64_t max_hard = std::max<int64_t>(1, (usable * 4) / 5);
+    int64_t soft_cap_pct = (params.mtg > 0 && params.mtg <= 3) ? 45 : 22;
+    int64_t hard_cap_pct = (params.mtg > 0 && params.mtg <= 3) ? 70 : 45;
+    int64_t max_soft = std::max<int64_t>(1, (safe_usable * soft_cap_pct) / 100);
+    int64_t max_hard = std::max<int64_t>(1, (safe_usable * hard_cap_pct) / 100);
 
     limits.soft_time_ms = std::clamp<int64_t>(opt, 1, max_soft);
-    limits.hard_time_ms = std::clamp<int64_t>((opt * 11) / 4, limits.soft_time_ms, max_hard);
+    limits.hard_time_ms = std::clamp<int64_t>((limits.soft_time_ms * 22) / 10, limits.soft_time_ms, max_hard);
 }
 
 }
