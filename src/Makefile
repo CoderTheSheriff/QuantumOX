@@ -232,9 +232,9 @@ config-sanity:
 
 build: config-sanity
 ifeq ($(EMBED_NET),yes)
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) net
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) net
 endif
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) optimize=$(optimize) debug=$(debug) sanitize=$(sanitize) all
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) optimize=$(optimize) debug=$(debug) sanitize=$(sanitize) all
 
 profile-build: config-sanity
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean profileclean
