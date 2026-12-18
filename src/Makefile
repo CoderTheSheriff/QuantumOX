@@ -296,9 +296,9 @@ net:
 		echo "Downloading $(EVALFILE)..."; \
 		rm -f "$(EVALFILE)"; \
 		if command -v curl >/dev/null 2>&1; then \
-			curl -fL "$(EVALURL)" -o "$(EVALFILE)"; \
+			curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 "$(EVALURL)" --output "$(EVALFILE)"; \
 		elif command -v wget >/dev/null 2>&1; then \
-			wget -O "$(EVALFILE)" "$(EVALURL)"; \
+			wget --tries=5 --timeout=30 --output-document="$(EVALFILE)" "$(EVALURL)"; \
 		else \
 			echo "Error: curl or wget is required to download $(EVALFILE)."; \
 			exit 1; \
