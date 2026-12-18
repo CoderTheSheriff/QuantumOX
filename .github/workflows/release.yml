@@ -2,44 +2,68 @@ name: QuantumOX Official Release
 
 on:
   release:
-    types: [published]
+    types: [published, released]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Official release tag (e.g. qox_0.1.0)"
-        required: true
+        description: "Official release tag (leave blank to auto-detect latest qox_X.X.X release)"
+        required: false
         type: string
+      build_from_branch:
+        description: "Build from current branch instead of the tag's commit (useful after fixing Makefile)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 concurrency:
-  group: quantumox-official-release-${{ github.event.inputs.tag || github.event.release.tag_name }}
+  group: quantumox-official-release-${{ github.event.inputs.tag || github.event.release.tag_name || github.ref }}
   cancel-in-progress: false
 
 jobs:
   setup:
-    name: Validate Release Tag
+    name: Detect & Validate Release Tag
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'qox_') && !github.event.release.prerelease)
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
     steps:
-      - name: Extract release version
+      - name: Resolve release tag and checkout ref
         id: meta
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          BUILD_FROM_BRANCH: ${{ github.event.inputs.build_from_branch }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          CURRENT_REF: ${{ github.ref }}
         run: |
           TAG="${INPUT_TAG:-$RELEASE_TAG}"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 50 --json tagName,isPrerelease,isDraft \
+              --jq '[.[] | select(.isPrerelease == false and .isDraft == false and (.tagName | test("^qox_[0-9]+\\.[0-9]+\\.[0-9]+$")))][0].tagName // empty')
+          fi
+
           if [[ ! "$TAG" =~ ^qox_[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Error: Release tag '$TAG' does not match qox_X.X.X"
+            echo "Error: Could not find a valid official release tag matching qox_X.X.X (got '$TAG')."
             exit 1
           fi
+
           VERSION="${TAG#qox_}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$BUILD_FROM_BRANCH" = "true" ]; then
+            CHECKOUT_REF="$CURRENT_REF"
+          else
+            CHECKOUT_REF="$TAG"
+          fi
+
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${TAG}, version=${VERSION}, checkout_ref=${CHECKOUT_REF}"
 
   build-linux:
     name: Build Linux PGO (${{ matrix.arch }})
@@ -55,10 +79,10 @@ jobs:
           - x86-64-sse41-popcnt
           - x86-64
     steps:
-      - name: Checkout tagged release
+      - name: Checkout source
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.setup.outputs.tag }}
+          ref: ${{ needs.setup.outputs.checkout_ref }}
 
       - name: Stage source code and documentation
         run: |
@@ -105,10 +129,10 @@ jobs:
           - x86-64-sse41-popcnt
           - x86-64
     steps:
-      - name: Checkout tagged release
+      - name: Checkout source
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.setup.outputs.tag }}
+          ref: ${{ needs.setup.outputs.checkout_ref }}
 
       - name: Setup MSYS2 UCRT64
         uses: msys2/setup-msys2@v2
@@ -167,10 +191,10 @@ jobs:
             arch: x86-64-avx2
             label: x86-64-avx2
     steps:
-      - name: Checkout tagged release
+      - name: Checkout source
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.setup.outputs.tag }}
+          ref: ${{ needs.setup.outputs.checkout_ref }}
 
       - name: Stage source code and documentation
         run: |
