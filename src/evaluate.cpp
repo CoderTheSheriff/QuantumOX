@@ -425,8 +425,61 @@ Score expected_to_cb(double e, GridSize gs) {
 Score scale_nn3u(const Position& pos, Score raw_cb) {
     if (pos.is_terminal() || is_win_score(raw_cb)) return raw_cb;
     const GridInfo gi = pos.grid_info();
-    const int closed = Bitboards::popcount(pos.macro_mask_closed());
-    const int64_t scaled = (static_cast<int64_t>(raw_cb) * (100 + (20 * closed) / std::max<int>(1, gi.n2))) / 100;
+    const uint32_t xm = pos.macro_mask_x();
+    const uint32_t om = pos.macro_mask_o();
+    const uint32_t dm = pos.macro_mask_draw();
+    const uint32_t cm = xm | om | dm;
+
+    const int closed = Bitboards::popcount(cm);
+    const int won = Bitboards::popcount(xm | om);
+    const int drawn = Bitboards::popcount(dm);
+
+    int stones = 0;
+    const uint32_t* xd = pos.x_data();
+    const uint32_t* od = pos.o_data();
+    for (int m = 0; m < gi.n2; ++m) {
+        stones += Bitboards::popcount(xd[m] | od[m]);
+    }
+
+    const int total_cells = std::max<int>(1, gi.total_cells);
+    const int stone_phase = (stones * 128) / total_cells;
+    const int macro_phase = (closed * 128) / std::max<int>(1, gi.n2);
+    const int phase = (stone_phase * 2 + macro_phase) / 3;
+
+    int32_t scale = 920 + (phase * 260) / 128 + won * 14 - drawn * 32;
+    if (pos.target() == TARGET_FREE) {
+        scale += 24;
+    }
+
+    if (gi.n == 3) {
+        const uint32_t x_dead = (om | dm) & 0x1FFu;
+        const uint32_t o_dead = (xm | dm) & 0x1FFu;
+        const int x_live = Bitboards::popcount(static_cast<uint32_t>(~Bitboards::LINE_OCC_3[x_dead]) & 0xFFu);
+        const int o_live = Bitboards::popcount(static_cast<uint32_t>(~Bitboards::LINE_OCC_3[o_dead]) & 0xFFu);
+        if (x_live == 0 && o_live == 0) {
+            return SCORE_DRAW;
+        }
+        const bool stm_is_x = (pos.side_to_move() == PLAYER_X);
+        const int stm_live = stm_is_x ? x_live : o_live;
+        const int opp_live = stm_is_x ? o_live : x_live;
+        if (raw_cb > 0 && stm_live == 0) {
+            return SCORE_DRAW;
+        }
+        if (raw_cb < 0 && opp_live == 0) {
+            return SCORE_DRAW;
+        }
+        const int lead_live = (raw_cb >= 0) ? stm_live : opp_live;
+        const int trail_live = (raw_cb >= 0) ? opp_live : stm_live;
+        if (lead_live == 1) {
+            scale = (scale * 88) / 100;
+        }
+        if (trail_live == 0) {
+            scale += 48;
+        }
+    }
+
+    scale = std::clamp<int32_t>(scale, 512, 1400);
+    const int64_t scaled = (static_cast<int64_t>(raw_cb) * scale) / 1024;
     const Score max_cb = SCORE_WIN_MAX_PLY - 1;
     if (scaled > max_cb) return max_cb;
     if (scaled < -max_cb) return -max_cb;
@@ -509,7 +562,7 @@ std::string trace(const Position& pos, int rollouts) {
 
             oss << "NN3U evaluation" << std::right << std::setw(13) << raw_stm_str << " (side to move, internal units)\n";
             oss << "NN3U evaluation" << std::right << std::setw(13) << raw_x_str << " (X side)\n";
-            oss << "Final evaluation" << std::right << std::setw(12) << final_x_str << " (X side) [with scaled NN3U, ...]\n";
+            oss << "Final evaluation" << std::right << std::setw(12) << final_x_str << " (X side) [scaled NN3U]\n";
             return oss.str();
         }
     }

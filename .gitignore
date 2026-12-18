@@ -8,6 +8,7 @@
 *.app
 quantumox
 Quantumox
+*.nn3u
 
 *.a
 *.lib

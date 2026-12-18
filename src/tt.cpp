@@ -196,12 +196,18 @@ void TranspositionTable::store(Key key, Move move, Score score, Score eval, Dept
         }
     }
 
-    if (replace->key == key && move == MOVE_NONE) {
+    const bool same_key = (replace->key == key);
+    if (same_key && move == MOVE_NONE) {
         move = replace->best_move;
     }
 
-    if (bound != BOUND_EXACT && replace->key == key && replace->depth > depth + 2 && replace->generation() == generation) {
-        return;
+    if (bound != BOUND_EXACT && replace->bound() != BOUND_NONE && replace->generation() == generation) {
+        if (same_key && replace->depth > depth + 2) {
+            return;
+        }
+        if (!same_key && depth <= 1 && replace->depth >= depth + 3) {
+            return;
+        }
     }
 
     Score tt_score = score_to_tt(score, ply);

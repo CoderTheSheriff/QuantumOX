@@ -63,6 +63,32 @@ inline Move find_immediate_macro_win(const Position& pos) {
     return MOVE_NONE;
 }
 
+inline bool has_global_macro_danger(const Position& pos) {
+    const GridInfo gi = pos.grid_info();
+    const int n = gi.n;
+    const uint32_t closed = pos.macro_mask_closed();
+    const uint32_t open = (~closed) & gi.full_mask;
+    if (!open) return false;
+
+    const uint32_t mx = pos.macro_mask_x();
+    const uint32_t mo = pos.macro_mask_o();
+    const uint32_t* xb = pos.x_data();
+    const uint32_t* ob = pos.o_data();
+
+    uint32_t scan = open;
+    while (scan) {
+        int mb = Bitboards::pop_lsb(scan);
+        uint32_t bit = 1u << mb;
+        bool x_crit = Bitboards::has_won(mx | bit, n);
+        bool o_crit = Bitboards::has_won(mo | bit, n);
+        if (!x_crit && !o_crit) continue;
+        uint32_t occ = xb[mb] | ob[mb];
+        if (x_crit && Bitboards::winning_cells(xb[mb], occ, gi.full_mask, n) != 0u) return true;
+        if (o_crit && Bitboards::winning_cells(ob[mb], occ, gi.full_mask, n) != 0u) return true;
+    }
+    return false;
+}
+
 inline bool has_macro_danger(const Position& pos) {
     const GridInfo gi = pos.grid_info();
     const int n = gi.n;
@@ -74,6 +100,19 @@ inline bool has_macro_danger(const Position& pos) {
     const uint32_t mo = pos.macro_mask_o();
     const uint32_t* xb = pos.x_data();
     const uint32_t* ob = pos.o_data();
+    const uint8_t tgt = pos.target();
+
+    if (tgt != TARGET_FREE) {
+        if ((closed >> tgt) & 1u) return false;
+        uint32_t bit = 1u << tgt;
+        bool x_crit = Bitboards::has_won(mx | bit, n);
+        bool o_crit = Bitboards::has_won(mo | bit, n);
+        if (!x_crit && !o_crit) return false;
+        uint32_t occ = xb[tgt] | ob[tgt];
+        if (x_crit && Bitboards::winning_cells(xb[tgt], occ, gi.full_mask, n) != 0u) return true;
+        if (o_crit && Bitboards::winning_cells(ob[tgt], occ, gi.full_mask, n) != 0u) return true;
+        return false;
+    }
 
     uint32_t scan = open;
     while (scan) {
@@ -114,7 +153,7 @@ void init() {
             if (d == 0 || m == 0) {
                 LMR_TABLE[d][m] = 0;
             } else {
-                LMR_TABLE[d][m] = static_cast<int>(0.50 + std::log(static_cast<double>(d)) * std::log(static_cast<double>(m)) / 2.00);
+                LMR_TABLE[d][m] = static_cast<int>(0.90 + std::log(static_cast<double>(d)) * std::log(static_cast<double>(m)) / 1.38);
             }
         }
     }
@@ -233,7 +272,7 @@ Score Searcher::qsearch(Position& pos, Score alpha, Score beta, int ply, int qpl
             tt_move = tte.best_move;
         }
         tt_score = TranspositionTable::score_from_tt(tte.score, ply);
-        if (!pv_node && tte.depth >= 0) {
+        if (!pv_node && tte.depth >= -1) {
             Bound b = tte.bound();
             if (b == BOUND_EXACT) return tt_score;
             if (b == BOUND_LOWER && tt_score >= beta) return tt_score;
@@ -256,7 +295,7 @@ Score Searcher::qsearch(Position& pos, Score alpha, Score beta, int ply, int qpl
 
     if (qply >= 8) return alpha;
 
-    const bool in_danger = has_macro_danger(pos);
+    const bool in_danger = has_global_macro_danger(pos);
     Move prev_move = (ply > 0) ? move_stack[ply - 1] : pos.last_move();
     Move prev2_move = (ply > 1) ? move_stack[ply - 2] : MOVE_NONE;
     MovePicker picker(pos, tables, tt_move, prev_move, prev2_move, ply, true, in_danger && qply < 4);
@@ -283,8 +322,10 @@ Score Searcher::qsearch(Position& pos, Score alpha, Score beta, int ply, int qpl
         }
     }
 
-    Bound bound = (best_score >= beta) ? BOUND_LOWER : (best_score > orig_alpha ? BOUND_EXACT : BOUND_UPPER);
-    tt.store(key, best_move, best_score, raw_eval, 0, bound, ply);
+    if (is_win_score(best_score) || (pv_node && best_score > orig_alpha)) {
+        Bound bound = (best_score >= beta) ? BOUND_LOWER : BOUND_EXACT;
+        tt.store(key, best_move, best_score, raw_eval, -1, bound, ply);
+    }
     return best_score;
 }
 
@@ -358,7 +399,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
 
     const Player stm = pos.side_to_move();
     const uint32_t mhash = macro_state_hash(pos);
-    const bool in_danger = has_macro_danger(pos);
+    const bool in_danger = has_global_macro_danger(pos);
 
     Score raw_eval = SCORE_NONE;
     if (tt_hit && tte.static_eval != SCORE_NONE) {
@@ -385,15 +426,15 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
     Move prev2_move = (ply > 1) ? move_stack[ply - 2] : MOVE_NONE;
 
     if (!pv_node && !in_danger && excluded_move == MOVE_NONE && !is_win_score(beta) && pos.target() != TARGET_FREE) {
-        if (depth <= 6) {
-            Score rfp_margin = static_cast<Score>(115 * depth - (improving ? 30 : 0) - (cutnode ? 20 : 0));
+        if (depth <= 9) {
+            Score rfp_margin = static_cast<Score>(80 * depth - (improving ? 25 : 0) - (cutnode ? 20 : 0));
             if (eval - rfp_margin >= beta) {
                 return eval;
             }
         }
 
-        if (depth <= 3 && !is_win_score(alpha)) {
-            Score razor_margin = static_cast<Score>(210 * depth + 50);
+        if (depth <= 4 && !is_win_score(alpha)) {
+            Score razor_margin = static_cast<Score>(175 * depth + 60);
             if (eval + razor_margin <= alpha) {
                 Score q = qsearch(pos, alpha, alpha + 1, ply, 0);
                 if (local_stop) return SCORE_ZERO;
@@ -402,7 +443,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
         }
 
         if (allow_null && depth >= 3 && ply > 0 && eval >= beta && static_eval >= beta - 25 && !tt_tactical) {
-            Depth R = static_cast<Depth>(3 + depth / 4 + std::min<int>((eval - beta) / 160, 3));
+            Depth R = static_cast<Depth>(3 + depth / 3 + std::min<int>((eval - beta) / 120, 3));
             move_stack[ply] = MOVE_NONE;
             pos.make_null_move();
             Score null_score = -negamax(pos, depth - R, -beta, -beta + 1, ply + 1, !cutnode, MOVE_NONE, false);
@@ -411,7 +452,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
 
             if (null_score >= beta) {
                 if (is_win_score(null_score)) null_score = beta;
-                if (depth < 10) return null_score;
+                if (depth < 12) return null_score;
                 Score v = negamax(pos, depth - R, beta - 1, beta, ply, false, MOVE_NONE, false);
                 if (local_stop) return SCORE_ZERO;
                 if (v >= beta) return null_score;
@@ -420,7 +461,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
     }
 
     if (!pv_node && !in_danger && excluded_move == MOVE_NONE && depth >= 5 && !is_win_score(beta)) {
-        Score pc_beta = std::min<Score>(SCORE_WIN_MAX_PLY - 1, beta + 180 - (improving ? 35 : 0));
+        Score pc_beta = std::min<Score>(SCORE_WIN_MAX_PLY - 1, beta + 170 - (improving ? 35 : 0));
         if (!tt_hit || tte.depth < depth - 3 || tt_score >= pc_beta) {
             MovePicker pc_picker(pos, tables, tt_move, prev_move, prev2_move, ply, true, true);
             bool pc_tac = false;
@@ -444,7 +485,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
     }
 
     if (depth >= 4 && tt_move == MOVE_NONE && excluded_move == MOVE_NONE) {
-        --depth;
+        depth -= (depth >= 8 && cutnode) ? 2 : 1;
     }
 
     const GridInfo gi = pos.grid_info();
@@ -478,11 +519,8 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
             if (local_stop) return true;
             if (s_score < s_beta) {
                 singular_ext = 1;
-                if (!pv_node && s_score < s_beta - 70 && ply < MAX_PLY - 16) {
+                if (!pv_node && s_score < s_beta - 80 && ply < MAX_PLY - 16) {
                     singular_ext = 2;
-                    if (s_score < s_beta - 180) {
-                        singular_ext = 3;
-                    }
                 }
             } else if (s_beta >= beta) {
                 best_score = s_beta;
@@ -516,18 +554,23 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
             score = -negamax(pos, new_depth, -beta, -alpha, ply + 1, false, MOVE_NONE, true);
         } else {
             Depth r = 0;
-            if (depth >= 3 && moves_searched >= (pv_node ? 4 : 2) &&
-                !in_danger && !is_tac && !won_subboard && !is_killer && !gave_free_move) {
+            if (depth >= 2 && moves_searched >= (pv_node ? 3 : 1) &&
+                !is_tac && !won_subboard) {
                 int d_idx = std::min<int>(depth, 63);
                 int m_idx = std::min<int>(moves_searched, MAX_MOVES);
                 int hist = tables.get_history(stm, prev_macro, prev2_macro, m);
                 r = static_cast<Depth>(LMR_TABLE[d_idx][m_idx]);
+                if (!pv_node) ++r;
                 if (!pv_node && cutnode) ++r;
                 if (!improving) ++r;
                 if (tt_tactical) ++r;
+                if (!pv_node && eval + 150 < alpha) ++r;
                 if (pv_node) --r;
+                if (in_danger) --r;
+                if (is_killer) --r;
+                if (gave_free_move) --r;
                 if (m == countermove) --r;
-                r = static_cast<Depth>(r - (hist / 4096));
+                r = static_cast<Depth>(r - (hist / 3072));
                 if (move_score <= BLUNDER_SCORE_CUTOFF) r += 2;
                 if (r > new_depth - 1) r = new_depth - 1;
                 if (r < 0) r = 0;
@@ -594,7 +637,9 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
         if (search_move(tt_move, tt_tactical, 12000000, tt_killer)) {
             if (local_stop) return SCORE_ZERO;
             if (best_score >= beta) {
-                tt.store(key, best_move, best_score, raw_eval, depth, BOUND_LOWER, ply);
+                if (depth >= 2 || pv_node || is_win_score(best_score)) {
+                    tt.store(key, best_move, best_score, raw_eval, depth, BOUND_LOWER, ply);
+                }
                 return best_score;
             }
         }
@@ -614,19 +659,23 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
         int32_t m_score = picker.last_score();
 
         if (!pv_node && !in_danger && moves_searched > 0 && best_score > -SCORE_WIN_MAX_PLY && !is_tac && !is_killer) {
-            if (depth <= 5) {
-                int lmp_limit = std::max(4, (4 + depth * depth) / (improving ? 1 : 2));
+            if (depth <= 8) {
+                int lmp_limit = std::max(3, (2 + depth * depth) / (improving ? 1 : 2));
                 if (moves_searched >= lmp_limit) continue;
             }
-            if (depth <= 5 && !is_win_score(alpha)) {
-                Score fp_margin = static_cast<Score>(120 * depth + 70 + (improving ? 40 : 0));
-                if (eval + fp_margin <= alpha) continue;
+            if (depth <= 8 && !is_win_score(alpha)) {
+                int lmr_r = LMR_TABLE[std::min<int>(depth, 63)][std::min<int>(moves_searched, MAX_MOVES)];
+                int lmr_d = std::max<int>(0, depth - lmr_r);
+                if (lmr_d <= 7) {
+                    Score fp_margin = static_cast<Score>(85 * lmr_d + 75 + (improving ? 30 : 0));
+                    if (eval + fp_margin <= alpha) continue;
+                }
             }
-            if (depth <= 3) {
+            if (depth <= 5) {
                 int32_t hist = tables.get_history(stm, prev_macro, prev2_macro, m);
-                if (hist < -2048 * depth) continue;
+                if (hist < -1536 * depth) continue;
             }
-            if (depth <= 4 && m_score <= BLUNDER_SCORE_CUTOFF) {
+            if (depth <= 5 && m_score <= BLUNDER_SCORE_CUTOFF) {
                 continue;
             }
         }
@@ -643,7 +692,9 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
 
     if (excluded_move == MOVE_NONE) {
         Bound bound = (best_score >= beta) ? BOUND_LOWER : (best_score > orig_alpha ? BOUND_EXACT : BOUND_UPPER);
-        tt.store(key, best_move, best_score, raw_eval, depth, bound, ply);
+        if (depth >= 3 || pv_node || is_win_score(best_score) || (depth == 2 && bound != BOUND_UPPER)) {
+            tt.store(key, best_move, best_score, raw_eval, depth, bound, ply);
+        }
 
         if (!in_danger && !is_win_score(best_score) && !is_win_score(static_eval) &&
             (bound == BOUND_EXACT ||
@@ -776,7 +827,10 @@ SearchResult Searcher::search(Position& pos, const SearchLimits& limits, int tid
 
                 std::vector<Move> ordered;
                 ordered.reserve(root_moves.size());
-                if (mpv == 1 && result.best_move != MOVE_NONE && !is_excluded(result.best_move, excluded)) {
+                if (iter_best != MOVE_NONE && !is_excluded(iter_best, excluded)) {
+                    ordered.push_back(iter_best);
+                }
+                if (mpv == 1 && result.best_move != MOVE_NONE && !is_excluded(result.best_move, excluded) && !is_excluded(result.best_move, ordered)) {
                     ordered.push_back(result.best_move);
                 }
                 if (root_tt_move != MOVE_NONE && !is_excluded(root_tt_move, excluded) && !is_excluded(root_tt_move, ordered)) {
@@ -788,19 +842,32 @@ SearchResult Searcher::search(Position& pos, const SearchLimits& limits, int tid
                     }
                 }
 
+                const bool root_danger = has_macro_danger(pos);
                 int searched = 0;
                 for (Move m : ordered) {
+                    const bool m_tac = is_move_tactical(pos, m);
                     move_stack[0] = m;
                     pos.make_move(m);
                     tt.prefetch(pos.key());
 
                     Score sc = SCORE_ZERO;
+                    Depth base_d = static_cast<Depth>(depth - 1);
                     if (searched == 0) {
-                        sc = -negamax(pos, static_cast<Depth>(depth - 1), -cur_beta, -cur_alpha, 1, false, MOVE_NONE, true);
+                        sc = -negamax(pos, base_d, -cur_beta, -cur_alpha, 1, false, MOVE_NONE, true);
                     } else {
-                        sc = -negamax(pos, static_cast<Depth>(depth - 1), -cur_alpha - 1, -cur_alpha, 1, true, MOVE_NONE, true);
+                        Depth r = 0;
+                        if (depth >= 4 && searched >= 3 && !root_danger && !m_tac) {
+                            int d_idx = std::min<int>(depth, 63);
+                            int m_idx = std::min<int>(searched, MAX_MOVES);
+                            r = static_cast<Depth>(std::max<int>(0, LMR_TABLE[d_idx][m_idx] - 1));
+                            if (r > base_d - 1) r = base_d - 1;
+                        }
+                        sc = -negamax(pos, static_cast<Depth>(base_d - r), -cur_alpha - 1, -cur_alpha, 1, true, MOVE_NONE, true);
+                        if (!local_stop && sc > cur_alpha && r > 0) {
+                            sc = -negamax(pos, base_d, -cur_alpha - 1, -cur_alpha, 1, true, MOVE_NONE, true);
+                        }
                         if (!local_stop && sc > cur_alpha && sc < cur_beta) {
-                            sc = -negamax(pos, static_cast<Depth>(depth - 1), -cur_beta, -cur_alpha, 1, false, MOVE_NONE, true);
+                            sc = -negamax(pos, base_d, -cur_beta, -cur_alpha, 1, false, MOVE_NONE, true);
                         }
                     }
 
