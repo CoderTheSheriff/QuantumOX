@@ -1,0 +1,219 @@
+name: QuantumOX Official Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Official release tag (e.g. qox_0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: quantumox-official-release-${{ github.event.inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: Validate Release Tag
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'qox_') && !github.event.release.prerelease)
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Extract release version
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$RELEASE_TAG}"
+          if [[ ! "$TAG" =~ ^qox_[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: Release tag '$TAG' does not match qox_X.X.X"
+            exit 1
+          fi
+          VERSION="${TAG#qox_}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    name: Build Linux PGO (${{ matrix.arch }})
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - x86-64-avx512
+          - x86-64-bmi2
+          - x86-64-avx2
+          - x86-64-sse41-popcnt
+          - x86-64
+    steps:
+      - name: Checkout tagged release
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.setup.outputs.tag }}
+
+      - name: Stage source code and documentation
+        run: |
+          mkdir -p dist/quantumox
+          cp -r src dist/quantumox/src
+          for f in CONTRIBUTING.md CHANGELOG.md LICENSE README.md; do
+            [ -f "$f" ] && cp "$f" dist/quantumox/
+          done
+
+      - name: Build QuantumOX PGO (${{ matrix.arch }})
+        working-directory: src
+        run: |
+          PGOBENCH_CMD="./quantumox bench"
+          if [ "${{ matrix.arch }}" = "x86-64-avx512" ] && ! grep -qw avx512bw /proc/cpuinfo; then
+            sudo apt-get update
+            sudo apt-get install -y qemu-user
+            PGOBENCH_CMD="qemu-x86_64 -cpu max ./quantumox bench"
+          fi
+          make -j"$(nproc)" profile-build ARCH=${{ matrix.arch }} COMP=gcc EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }} PGOBENCH="${PGOBENCH_CMD}"
+          make strip
+
+      - name: Package Linux bundle
+        run: |
+          cp src/quantumox dist/quantumox/quantumox-ubuntu-${{ matrix.arch }}
+          tar -cvf quantumox-ubuntu-${{ matrix.arch }}.tar -C dist quantumox
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: quantumox-ubuntu-${{ matrix.arch }}
+          path: quantumox-ubuntu-${{ matrix.arch }}.tar
+
+  build-windows:
+    name: Build Windows PGO (${{ matrix.arch }})
+    needs: setup
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - x86-64-avx512
+          - x86-64-bmi2
+          - x86-64-avx2
+          - x86-64-sse41-popcnt
+          - x86-64
+    steps:
+      - name: Checkout tagged release
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.setup.outputs.tag }}
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            make
+            zip
+
+      - name: Stage source code and documentation
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist/quantumox
+          cp -r src dist/quantumox/src
+          for f in CONTRIBUTING.md CHANGELOG.md LICENSE README.md; do
+            [ -f "$f" ] && cp "$f" dist/quantumox/
+          done
+
+      - name: Build QuantumOX PGO (${{ matrix.arch }})
+        shell: msys2 {0}
+        working-directory: src
+        run: |
+          TARGET="profile-build"
+          if [ "${{ matrix.arch }}" = "x86-64-avx512" ] && ! grep -qi avx512bw /proc/cpuinfo; then
+            TARGET="build"
+          fi
+          make -j"$(nproc)" "${TARGET}" ARCH=${{ matrix.arch }} COMP=gcc EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }}
+          strip quantumox.exe
+
+      - name: Package Windows bundle
+        shell: msys2 {0}
+        run: |
+          cp src/quantumox.exe dist/quantumox/quantumox-windows-${{ matrix.arch }}.exe
+          (cd dist && zip -r ../quantumox-windows-${{ matrix.arch }}.zip quantumox)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: quantumox-windows-${{ matrix.arch }}
+          path: quantumox-windows-${{ matrix.arch }}.zip
+
+  build-macos:
+    name: Build macOS PGO (${{ matrix.label }})
+    needs: setup
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: apple-silicon
+            label: m1-apple-silicon
+          - os: macos-15-intel
+            arch: x86-64-avx2
+            label: x86-64-avx2
+    steps:
+      - name: Checkout tagged release
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.setup.outputs.tag }}
+
+      - name: Stage source code and documentation
+        run: |
+          mkdir -p dist/quantumox
+          cp -r src dist/quantumox/src
+          for f in CONTRIBUTING.md CHANGELOG.md LICENSE README.md; do
+            [ -f "$f" ] && cp "$f" dist/quantumox/
+          done
+
+      - name: Build QuantumOX PGO (${{ matrix.arch }})
+        working-directory: src
+        run: |
+          make -j"$(sysctl -n hw.ncpu)" profile-build ARCH=${{ matrix.arch }} COMP=clang EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }}
+          strip quantumox
+
+      - name: Package macOS bundle
+        run: |
+          cp src/quantumox dist/quantumox/quantumox-macos-${{ matrix.label }}
+          tar -cvf quantumox-macos-${{ matrix.label }}.tar -C dist quantumox
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: quantumox-macos-${{ matrix.label }}
+          path: quantumox-macos-${{ matrix.label }}.tar
+
+  attach-assets:
+    name: Attach PGO Artifacts to Release
+    needs: [setup, build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Upload assets to official release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.setup.outputs.tag }}" release-assets/* --clobber

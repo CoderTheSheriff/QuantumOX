@@ -56,17 +56,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Stage source code and documentation
+        run: |
+          mkdir -p dist/quantumox
+          cp -r src dist/quantumox/src
+          for f in CONTRIBUTING.md CHANGELOG.md LICENSE README.md; do
+            [ -f "$f" ] && cp "$f" dist/quantumox/
+          done
+
       - name: Build QuantumOX (${{ matrix.arch }})
         working-directory: src
         run: |
           make -j"$(nproc)" build ARCH=${{ matrix.arch }} COMP=gcc EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }}
           make strip
 
-      - name: Package Linux binary
+      - name: Package Linux bundle
         run: |
-          mkdir -p dist/quantumox
           cp src/quantumox dist/quantumox/quantumox-ubuntu-${{ matrix.arch }}
-          cp LICENSE README.md dist/quantumox/ 2>/dev/null || true
           tar -cvf quantumox-ubuntu-${{ matrix.arch }}.tar -C dist quantumox
 
       - name: Upload artifact
@@ -94,9 +100,16 @@ jobs:
 
       - name: Install MinGW-w64
         run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft*.sources
-          sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix zip
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix zip
+
+      - name: Stage source code and documentation
+        run: |
+          mkdir -p dist/quantumox
+          cp -r src dist/quantumox/src
+          for f in CONTRIBUTING.md CHANGELOG.md LICENSE README.md; do
+            [ -f "$f" ] && cp "$f" dist/quantumox/
+          done
 
       - name: Build QuantumOX (${{ matrix.arch }})
         working-directory: src
@@ -104,11 +117,9 @@ jobs:
           make -j"$(nproc)" build ARCH=${{ matrix.arch }} COMP=mingw EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }}
           x86_64-w64-mingw32-strip quantumox.exe
 
-      - name: Package Windows binary
+      - name: Package Windows bundle
         run: |
-          mkdir -p dist/quantumox
           cp src/quantumox.exe dist/quantumox/quantumox-windows-${{ matrix.arch }}.exe
-          cp LICENSE README.md dist/quantumox/ 2>/dev/null || true
           (cd dist && zip -r ../quantumox-windows-${{ matrix.arch }}.zip quantumox)
 
       - name: Upload artifact
@@ -135,17 +146,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Stage source code and documentation
+        run: |
+          mkdir -p dist/quantumox
+          cp -r src dist/quantumox/src
+          for f in CONTRIBUTING.md CHANGELOG.md LICENSE README.md; do
+            [ -f "$f" ] && cp "$f" dist/quantumox/
+          done
+
       - name: Build QuantumOX (${{ matrix.arch }})
         working-directory: src
         run: |
           make -j"$(sysctl -n hw.ncpu)" build ARCH=${{ matrix.arch }} COMP=clang EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }}
           strip quantumox
 
-      - name: Package macOS binary
+      - name: Package macOS bundle
         run: |
-          mkdir -p dist/quantumox
           cp src/quantumox dist/quantumox/quantumox-macos-${{ matrix.label }}
-          cp LICENSE README.md dist/quantumox/ 2>/dev/null || true
           tar -cvf quantumox-macos-${{ matrix.label }}.tar -C dist quantumox
 
       - name: Upload artifact

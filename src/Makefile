@@ -25,7 +25,7 @@ else
 	EXE := quantumox
 endif
 
-PGOBENCH := ./$(EXE) bench
+PGOBENCH ?= ./$(EXE) bench
 
 EVALHASH := 4311a617a415f2e1
 EVALFILE := $(EVALHASH).nn3u
@@ -240,21 +240,39 @@ profile-build: config-sanity
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean profileclean
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) net
 	@echo "Step 1/4: Building PGO instrumented binary..."
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) pgo-generate
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EMBED_NET=$(EMBED_NET) pgo-generate
 	@echo "Step 2/4: Running PGO benchmark..."
 	$(PGOBENCH) > PGOBENCH.out 2>&1
 	tail -n 4 PGOBENCH.out
+ifeq ($(COMP),clang)
+	@if command -v llvm-profdata >/dev/null 2>&1; then \
+		llvm-profdata merge -output=quantumox.profdata default.profraw; \
+	elif command -v xcrun >/dev/null 2>&1; then \
+		xcrun llvm-profdata merge -output=quantumox.profdata default.profraw; \
+	else \
+		echo "Error: llvm-profdata is required for Clang PGO builds."; \
+		exit 1; \
+	fi
+endif
 	@echo "Step 3/4: Building final PGO optimized binary..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) pgo-use
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EMBED_NET=$(EMBED_NET) pgo-use
 	@echo "Step 4/4: Cleaning profile data..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) profileclean
 
+ifeq ($(COMP),clang)
 pgo-generate:
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EXTRACXXFLAGS='-fprofile-generate=profdir' EXTRALDFLAGS='-lgcov' all
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EMBED_NET=$(EMBED_NET) EXTRACXXFLAGS='-fprofile-instr-generate' EXTRALDFLAGS='-fprofile-instr-generate' all
 
 pgo-use:
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EXTRACXXFLAGS='-fprofile-use=profdir -fno-peel-loops -fno-tracer' EXTRALDFLAGS='-lgcov' all
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EMBED_NET=$(EMBED_NET) EXTRACXXFLAGS='-fprofile-instr-use=quantumox.profdata' EXTRALDFLAGS='' all
+else
+pgo-generate:
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EMBED_NET=$(EMBED_NET) EXTRACXXFLAGS='-fprofile-generate=profdir' EXTRALDFLAGS='-lgcov' all
+
+pgo-use:
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) VERSION=$(VERSION) EMBED_NET=$(EMBED_NET) EXTRACXXFLAGS='-fprofile-use=profdir -fno-peel-loops -fno-tracer' EXTRALDFLAGS='-lgcov' all
+endif
 
 net:
 	@validate_nn3u() { \
@@ -315,7 +333,7 @@ objclean:
 	$(RM) $(OBJS) .depend
 
 profileclean:
-	$(RM) -rf profdir *.gcda *.gcno PGOBENCH.out
+	$(RM) -rf profdir *.gcda *.gcno default.profraw quantumox.profdata *.profraw *.profdata PGOBENCH.out
 
 clean: objclean profileclean
 
