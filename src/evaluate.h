@@ -20,7 +20,6 @@ struct EvalResult {
 void init();
 
 double get_k(GridSize gs);
-double calibrate_k(GridSize gs, int sample_positions = 256, int rollouts_per_pos = 128);
 
 double clamp_expected(double e);
 Score expected_to_cb(double e, GridSize gs);
