@@ -63,37 +63,10 @@ inline Move find_immediate_macro_win(const Position& pos) {
     return MOVE_NONE;
 }
 
-inline bool has_global_macro_danger(const Position& pos) {
+inline bool has_macro_danger(const Position& pos, bool respect_target) {
     const GridInfo gi = pos.grid_info();
-    const int n = gi.n;
     const uint32_t closed = pos.macro_mask_closed();
-    const uint32_t open = (~closed) & gi.full_mask;
-    if (!open) return false;
-
-    const uint32_t mx = pos.macro_mask_x();
-    const uint32_t mo = pos.macro_mask_o();
-    const uint32_t* xb = pos.x_data();
-    const uint32_t* ob = pos.o_data();
-
-    uint32_t scan = open;
-    while (scan) {
-        int mb = Bitboards::pop_lsb(scan);
-        uint32_t bit = 1u << mb;
-        bool x_crit = Bitboards::has_won(mx | bit, n);
-        bool o_crit = Bitboards::has_won(mo | bit, n);
-        if (!x_crit && !o_crit) continue;
-        uint32_t occ = xb[mb] | ob[mb];
-        if (x_crit && Bitboards::winning_cells(xb[mb], occ, gi.full_mask, n) != 0u) return true;
-        if (o_crit && Bitboards::winning_cells(ob[mb], occ, gi.full_mask, n) != 0u) return true;
-    }
-    return false;
-}
-
-inline bool has_macro_danger(const Position& pos) {
-    const GridInfo gi = pos.grid_info();
-    const int n = gi.n;
-    const uint32_t closed = pos.macro_mask_closed();
-    const uint32_t open = (~closed) & gi.full_mask;
+    uint32_t open = (~closed) & gi.full_mask;
     if (!open) return false;
 
     const uint32_t mx = pos.macro_mask_x();
@@ -102,28 +75,20 @@ inline bool has_macro_danger(const Position& pos) {
     const uint32_t* ob = pos.o_data();
     const uint8_t tgt = pos.target();
 
-    if (tgt != TARGET_FREE) {
-        if ((closed >> tgt) & 1u) return false;
-        uint32_t bit = 1u << tgt;
-        bool x_crit = Bitboards::has_won(mx | bit, n);
-        bool o_crit = Bitboards::has_won(mo | bit, n);
-        if (!x_crit && !o_crit) return false;
-        uint32_t occ = xb[tgt] | ob[tgt];
-        if (x_crit && Bitboards::winning_cells(xb[tgt], occ, gi.full_mask, n) != 0u) return true;
-        if (o_crit && Bitboards::winning_cells(ob[tgt], occ, gi.full_mask, n) != 0u) return true;
-        return false;
+    if (respect_target && tgt != TARGET_FREE) {
+        open &= 1u << tgt;
+        if (!open) return false;
     }
 
-    uint32_t scan = open;
+    const uint32_t x_critical = Bitboards::winning_cells(mx, closed, gi.full_mask, gi.n);
+    const uint32_t o_critical = Bitboards::winning_cells(mo, closed, gi.full_mask, gi.n);
+    uint32_t scan = open & (x_critical | o_critical);
     while (scan) {
         int mb = Bitboards::pop_lsb(scan);
         uint32_t bit = 1u << mb;
-        bool x_crit = Bitboards::has_won(mx | bit, n);
-        bool o_crit = Bitboards::has_won(mo | bit, n);
-        if (!x_crit && !o_crit) continue;
         uint32_t occ = xb[mb] | ob[mb];
-        if (x_crit && Bitboards::winning_cells(xb[mb], occ, gi.full_mask, n) != 0u) return true;
-        if (o_crit && Bitboards::winning_cells(ob[mb], occ, gi.full_mask, n) != 0u) return true;
+        if ((x_critical & bit) && Bitboards::winning_cells(xb[mb], occ, gi.full_mask, gi.n) != 0u) return true;
+        if ((o_critical & bit) && Bitboards::winning_cells(ob[mb], occ, gi.full_mask, gi.n) != 0u) return true;
     }
     return false;
 }
@@ -294,7 +259,7 @@ Score Searcher::qsearch(Position& pos, Score alpha, Score beta, int ply, int qpl
     if (stand_pat > alpha) alpha = stand_pat;
 
     const bool is_endgame = Bitboards::popcount(pos.macro_mask_closed()) >= 4;
-    const bool in_danger = has_global_macro_danger(pos);
+    const bool in_danger = has_macro_danger(pos, false);
     const int max_qply = (is_endgame || in_danger) ? 8 : 4;
     if (qply >= max_qply) return alpha;
 
@@ -403,7 +368,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
     const Player stm = pos.side_to_move();
     const uint32_t mhash = macro_state_hash(pos);
     const bool is_endgame = Bitboards::popcount(pos.macro_mask_closed()) >= 4;
-    const bool in_danger = has_global_macro_danger(pos);
+    const bool in_danger = has_macro_danger(pos, false);
 
     Score raw_eval = SCORE_NONE;
     if (tt_hit && tte.static_eval != SCORE_NONE) {
@@ -853,7 +818,7 @@ SearchResult Searcher::search(Position& pos, const SearchLimits& limits, int tid
                     }
                 }
 
-                const bool root_danger = has_macro_danger(pos);
+                const bool root_danger = has_macro_danger(pos, true);
                 int searched = 0;
                 for (Move m : ordered) {
                     const uint64_t nodes_before = nodes;

@@ -400,13 +400,6 @@ double get_k(GridSize gs) {
     return K_TABLE[static_cast<int>(gs)];
 }
 
-double calibrate_k(GridSize gs, int sample_positions, int rollouts_per_pos) {
-    ensure_tables();
-    (void)sample_positions;
-    (void)rollouts_per_pos;
-    return K_TABLE[static_cast<int>(gs)];
-}
-
 double clamp_expected(double e) {
     return std::clamp(e, E_MIN, E_MAX);
 }
