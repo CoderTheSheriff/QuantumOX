@@ -2,7 +2,7 @@
 
 QuantumOX is a free, strong Ultimate Tic-Tac-Toe engine that supports 3x3, 4x4, and 5x5 boards.
 
-Its a command-line engine using the Ultimate 3x3 Protocol (U3P) and does not come with a built-in graphical interface. If you want to play or analyze games visually, load it in a U3P-compatible GUI.
+Its a command-line engine using the Ultimate 3x3 Protocol (U3P) and does not come with a built-in graphical interface. If you want to play or analyze games visually, load it in a U3P-compatible GUI. You can use [Ultimate3x3GUI](https://github.com/official-quantumox/Ultimate3x3GUI) if you prefer.
 
 ## Compiling
 
