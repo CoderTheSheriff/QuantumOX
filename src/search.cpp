@@ -63,37 +63,10 @@ inline Move find_immediate_macro_win(const Position& pos) {
     return MOVE_NONE;
 }
 
-inline bool has_global_macro_danger(const Position& pos) {
+inline bool has_macro_danger(const Position& pos, bool respect_target) {
     const GridInfo gi = pos.grid_info();
-    const int n = gi.n;
     const uint32_t closed = pos.macro_mask_closed();
-    const uint32_t open = (~closed) & gi.full_mask;
-    if (!open) return false;
-
-    const uint32_t mx = pos.macro_mask_x();
-    const uint32_t mo = pos.macro_mask_o();
-    const uint32_t* xb = pos.x_data();
-    const uint32_t* ob = pos.o_data();
-
-    uint32_t scan = open;
-    while (scan) {
-        int mb = Bitboards::pop_lsb(scan);
-        uint32_t bit = 1u << mb;
-        bool x_crit = Bitboards::has_won(mx | bit, n);
-        bool o_crit = Bitboards::has_won(mo | bit, n);
-        if (!x_crit && !o_crit) continue;
-        uint32_t occ = xb[mb] | ob[mb];
-        if (x_crit && Bitboards::winning_cells(xb[mb], occ, gi.full_mask, n) != 0u) return true;
-        if (o_crit && Bitboards::winning_cells(ob[mb], occ, gi.full_mask, n) != 0u) return true;
-    }
-    return false;
-}
-
-inline bool has_macro_danger(const Position& pos) {
-    const GridInfo gi = pos.grid_info();
-    const int n = gi.n;
-    const uint32_t closed = pos.macro_mask_closed();
-    const uint32_t open = (~closed) & gi.full_mask;
+    uint32_t open = (~closed) & gi.full_mask;
     if (!open) return false;
 
     const uint32_t mx = pos.macro_mask_x();
@@ -102,28 +75,20 @@ inline bool has_macro_danger(const Position& pos) {
     const uint32_t* ob = pos.o_data();
     const uint8_t tgt = pos.target();
 
-    if (tgt != TARGET_FREE) {
-        if ((closed >> tgt) & 1u) return false;
-        uint32_t bit = 1u << tgt;
-        bool x_crit = Bitboards::has_won(mx | bit, n);
-        bool o_crit = Bitboards::has_won(mo | bit, n);
-        if (!x_crit && !o_crit) return false;
-        uint32_t occ = xb[tgt] | ob[tgt];
-        if (x_crit && Bitboards::winning_cells(xb[tgt], occ, gi.full_mask, n) != 0u) return true;
-        if (o_crit && Bitboards::winning_cells(ob[tgt], occ, gi.full_mask, n) != 0u) return true;
-        return false;
+    if (respect_target && tgt != TARGET_FREE) {
+        open &= 1u << tgt;
+        if (!open) return false;
     }
 
-    uint32_t scan = open;
+    const uint32_t x_critical = Bitboards::winning_cells(mx, closed, gi.full_mask, gi.n);
+    const uint32_t o_critical = Bitboards::winning_cells(mo, closed, gi.full_mask, gi.n);
+    uint32_t scan = open & (x_critical | o_critical);
     while (scan) {
         int mb = Bitboards::pop_lsb(scan);
         uint32_t bit = 1u << mb;
-        bool x_crit = Bitboards::has_won(mx | bit, n);
-        bool o_crit = Bitboards::has_won(mo | bit, n);
-        if (!x_crit && !o_crit) continue;
         uint32_t occ = xb[mb] | ob[mb];
-        if (x_crit && Bitboards::winning_cells(xb[mb], occ, gi.full_mask, n) != 0u) return true;
-        if (o_crit && Bitboards::winning_cells(ob[mb], occ, gi.full_mask, n) != 0u) return true;
+        if ((x_critical & bit) && Bitboards::winning_cells(xb[mb], occ, gi.full_mask, gi.n) != 0u) return true;
+        if ((o_critical & bit) && Bitboards::winning_cells(ob[mb], occ, gi.full_mask, gi.n) != 0u) return true;
     }
     return false;
 }
@@ -294,14 +259,19 @@ Score Searcher::qsearch(Position& pos, Score alpha, Score beta, int ply, int qpl
     if (stand_pat > alpha) alpha = stand_pat;
 
     const bool is_endgame = Bitboards::popcount(pos.macro_mask_closed()) >= 4;
-    const bool in_danger = has_global_macro_danger(pos);
-    const int max_qply = (is_endgame || in_danger) ? 8 : 4;
+    const bool local_danger = has_macro_danger(pos, true);
+    const GridInfo qgi = pos.grid_info();
+    const bool forced_trap = !local_danger && pos.target() != TARGET_FREE &&
+        Bitboards::popcount((~pos.board_occ(pos.target())) & qgi.full_mask) <= 3 &&
+        has_macro_danger(pos, false);
+    const bool q_danger = local_danger || forced_trap;
+    const int max_qply = (is_endgame || q_danger) ? 8 : 4;
     if (qply >= max_qply) return alpha;
 
     Move prev_move = (ply > 0) ? move_stack[ply - 1] : pos.last_move();
     Move prev2_move = (ply > 1) ? move_stack[ply - 2] : MOVE_NONE;
-    const int danger_qcap = (is_endgame || in_danger) ? 4 : 2;
-    MovePicker picker(pos, tables, tt_move, prev_move, prev2_move, ply, true, in_danger && qply < danger_qcap);
+    const int danger_qcap = (is_endgame || q_danger) ? 4 : 2;
+    MovePicker picker(pos, tables, tt_move, prev_move, prev2_move, ply, true, q_danger && qply < danger_qcap && pos.target() != TARGET_FREE);
 
     Move best_move = MOVE_NONE;
     Score best_score = stand_pat;
@@ -403,7 +373,11 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
     const Player stm = pos.side_to_move();
     const uint32_t mhash = macro_state_hash(pos);
     const bool is_endgame = Bitboards::popcount(pos.macro_mask_closed()) >= 4;
-    const bool in_danger = has_global_macro_danger(pos);
+    const bool local_danger = has_macro_danger(pos, true);
+    const bool global_danger = local_danger || has_macro_danger(pos, false);
+    const bool forced_trap = !local_danger && global_danger && pos.target() != TARGET_FREE &&
+        Bitboards::popcount((~pos.board_occ(pos.target())) & pos.grid_info().full_mask) <= 3;
+    const bool in_danger = local_danger || forced_trap;
 
     Score raw_eval = SCORE_NONE;
     if (tt_hit && tte.static_eval != SCORE_NONE) {
@@ -431,7 +405,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
 
     if (!pv_node && !in_danger && excluded_move == MOVE_NONE && !is_win_score(beta) && pos.target() != TARGET_FREE) {
         if (depth <= 11) {
-            Score rfp_margin = static_cast<Score>(66 * depth - (improving ? 20 : 0) - (cutnode ? 20 : 0));
+            Score rfp_margin = static_cast<Score>(66 * depth + (global_danger ? 45 : 0) - (improving ? 20 : 0) - (cutnode ? 20 : 0));
             if (eval - rfp_margin >= beta) {
                 return eval;
             }
@@ -673,7 +647,7 @@ Score Searcher::negamax(Position& pos, Depth depth, Score alpha, Score beta, int
                 int lmr_r = LMR_TABLE[std::min<int>(depth, 63)][std::min<int>(moves_searched, MAX_MOVES)];
                 int lmr_d = std::max<int>(0, depth - lmr_r);
                 if (lmr_d <= 9) {
-                    Score fp_margin = static_cast<Score>(65 * lmr_d + 55 + (improving ? 20 : 0));
+                    Score fp_margin = static_cast<Score>(65 * lmr_d + 55 + (global_danger ? 45 : 0) + (improving ? 20 : 0));
                     if (eval + fp_margin <= alpha) continue;
                 }
             }
@@ -812,7 +786,7 @@ SearchResult Searcher::search(Position& pos, const SearchLimits& limits, int tid
         for (int mpv = 1; mpv <= multipv; ++mpv) {
             Score alpha = -SCORE_INFINITE;
             Score beta = SCORE_INFINITE;
-            Score delta = 25;
+            Score delta = static_cast<Score>(25 + std::min<int>(std::abs(prev_best_score) / 16, 120));
 
             if (depth >= 4 && mpv == 1 && !is_win_score(prev_best_score)) {
                 alpha = std::max<Score>(-SCORE_INFINITE, prev_best_score - delta);
@@ -853,7 +827,7 @@ SearchResult Searcher::search(Position& pos, const SearchLimits& limits, int tid
                     }
                 }
 
-                const bool root_danger = has_macro_danger(pos);
+                const bool root_danger = has_macro_danger(pos, true);
                 int searched = 0;
                 for (Move m : ordered) {
                     const uint64_t nodes_before = nodes;
