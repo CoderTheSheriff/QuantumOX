@@ -25,7 +25,7 @@ concurrency:
 jobs:
   setup:
     name: Detect & Validate Release Tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'qox_') && !github.event.release.prerelease)
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
@@ -68,16 +68,25 @@ jobs:
   build-linux:
     name: Build Linux PGO (${{ matrix.arch }})
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - x86-64-avx512
-          - x86-64-bmi2
-          - x86-64-avx2
-          - x86-64-sse41-popcnt
-          - x86-64
+        include:
+          - os: ubuntu-26.04
+            arch: x86-64-avx512
+          - os: ubuntu-26.04
+            arch: x86-64-bmi2
+          - os: ubuntu-26.04
+            arch: x86-64-avx2
+          - os: ubuntu-26.04
+            arch: x86-64-sse41-popcnt
+          - os: ubuntu-26.04
+            arch: x86-64
+          - os: ubuntu-26.04-arm
+            arch: armv8
+          - os: ubuntu-26.04-arm
+            arch: armv8-dotprod
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -118,29 +127,59 @@ jobs:
   build-windows:
     name: Build Windows PGO (${{ matrix.arch }})
     needs: setup
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - x86-64-avx512
-          - x86-64-bmi2
-          - x86-64-avx2
-          - x86-64-sse41-popcnt
-          - x86-64
+        include:
+          - os: windows-latest
+            arch: x86-64-avx512
+            msystem: UCRT64
+            comp: gcc
+            pkg: mingw-w64-ucrt-x86_64-gcc
+          - os: windows-latest
+            arch: x86-64-bmi2
+            msystem: UCRT64
+            comp: gcc
+            pkg: mingw-w64-ucrt-x86_64-gcc
+          - os: windows-latest
+            arch: x86-64-avx2
+            msystem: UCRT64
+            comp: gcc
+            pkg: mingw-w64-ucrt-x86_64-gcc
+          - os: windows-latest
+            arch: x86-64-sse41-popcnt
+            msystem: UCRT64
+            comp: gcc
+            pkg: mingw-w64-ucrt-x86_64-gcc
+          - os: windows-latest
+            arch: x86-64
+            msystem: UCRT64
+            comp: gcc
+            pkg: mingw-w64-ucrt-x86_64-gcc
+          - os: windows-11-arm
+            arch: armv8
+            msystem: CLANGARM64
+            comp: clang
+            pkg: mingw-w64-clang-aarch64-clang
+          - os: windows-11-arm
+            arch: armv8-dotprod
+            msystem: CLANGARM64
+            comp: clang
+            pkg: mingw-w64-clang-aarch64-clang
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.setup.outputs.checkout_ref }}
 
-      - name: Setup MSYS2 UCRT64
+      - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: UCRT64
+          msystem: ${{ matrix.msystem }}
           update: true
           install: >-
-            mingw-w64-ucrt-x86_64-gcc
+            ${{ matrix.pkg }}
             make
             zip
 
@@ -161,7 +200,7 @@ jobs:
           if [ "${{ matrix.arch }}" = "x86-64-avx512" ] && ! grep -qi avx512bw /proc/cpuinfo; then
             TARGET="build"
           fi
-          make -j"$(nproc)" "${TARGET}" ARCH=${{ matrix.arch }} COMP=gcc EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }}
+          make -j"$(nproc)" "${TARGET}" ARCH=${{ matrix.arch }} COMP=${{ matrix.comp }} EMBED_NET=yes VERSION=${{ needs.setup.outputs.version }}
           strip quantumox.exe
 
       - name: Package Windows bundle
@@ -184,10 +223,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             arch: apple-silicon
-            label: m1-apple-silicon
-          - os: macos-15-intel
+            label: apple-silicon
+          - os: macos-26-intel
             arch: x86-64-avx2
             label: x86-64-avx2
     steps:
@@ -224,7 +263,7 @@ jobs:
   attach-assets:
     name: Attach PGO Artifacts to Release
     needs: [setup, build-linux, build-windows, build-macos]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
