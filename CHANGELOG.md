@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 **Full changelog:** [0.2.0][0.2.0-compare]
 
-## [0.1.0][0.1.0] - 2026-12-14
+## [0.1.0] - 2026-12-14
 
 ### Added
 
