@@ -1,6 +1,6 @@
-<p align="left">
+<p align="center">
     <a href="https://github.com/official-quantumox/QuantumOX">
-        <img src="https://raw.githubusercontent.com/official-quantumox/.github/refs/heads/master/banner.svg" alt="QuantumOX Banner" width="450">
+        <img src="https://raw.githubusercontent.com/official-quantumox/.github/refs/heads/master/banner.svg" alt="QuantumOX Banner" width="700">
     </a>
 </p>
 
