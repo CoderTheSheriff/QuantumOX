@@ -39,10 +39,17 @@
 #endif
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <csignal>
+#include <fcntl.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #elif defined(__linux__)
+#include <csignal>
+#include <fcntl.h>
 #include <limits.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -212,14 +219,109 @@ std::filesystem::path get_executable_dir() {
     return fs::current_path(ec);
 }
 
-std::string resolve_input_path(const std::string& raw) {
+struct SleepInhibitor {
+#if defined(_WIN32)
+    bool active = false;
+    SleepInhibitor() {
+        EXECUTION_STATE prev = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED);
+        if (prev == 0) {
+            prev = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        }
+        active = (prev != 0);
+    }
+    ~SleepInhibitor() {
+        if (active) {
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
+#elif defined(__APPLE__)
+    pid_t child_pid = -1;
+    SleepInhibitor() {
+        pid_t self_pid = getpid();
+        pid_t pid = fork();
+        if (pid == 0) {
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > 2) close(devnull);
+            }
+            std::string pid_str = std::to_string(self_pid);
+            char arg0[] = "caffeinate";
+            char arg1[] = "-i";
+            char arg2[] = "-w";
+            char* argv[] = {arg0, arg1, arg2, pid_str.data(), nullptr};
+            execvp("caffeinate", argv);
+            _exit(127);
+        }
+        if (pid > 0) child_pid = pid;
+    }
+    ~SleepInhibitor() {
+        if (child_pid > 0) {
+            kill(child_pid, SIGTERM);
+            waitpid(child_pid, nullptr, 0);
+        }
+    }
+#elif defined(__linux__)
+    pid_t child_pid = -1;
+    SleepInhibitor() {
+        pid_t pid = fork();
+        if (pid == 0) {
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > 2) close(devnull);
+            }
+            char arg0[] = "systemd-inhibit";
+            char arg1[] = "--what=sleep:idle";
+            char arg2[] = "--who=QuantumOX";
+            char arg3[] = "--why=datagen";
+            char arg4[] = "--mode=block";
+            char arg5[] = "sleep";
+            char arg6[] = "infinity";
+            char* argv[] = {arg0, arg1, arg2, arg3, arg4, arg5, arg6, nullptr};
+            execvp("systemd-inhibit", argv);
+            _exit(127);
+        }
+        if (pid > 0) child_pid = pid;
+    }
+    ~SleepInhibitor() {
+        if (child_pid > 0) {
+            kill(child_pid, SIGTERM);
+            waitpid(child_pid, nullptr, 0);
+        }
+    }
+#else
+    SleepInhibitor() = default;
+    ~SleepInhibitor() = default;
+#endif
+    SleepInhibitor(const SleepInhibitor&) = delete;
+    SleepInhibitor& operator=(const SleepInhibitor&) = delete;
+};
+
+bool is_book_mode(const DatagenConfig& cfg) {
+    return cfg.strict_utttn || cfg.plain_utttn;
+}
+
+std::string resolve_input_path(const std::string& raw, const std::string& default_subdir = "") {
     namespace fs = std::filesystem;
     fs::path p(raw);
     if (p.is_absolute()) return p.string();
     std::error_code ec;
     if (fs::exists(p, ec)) return p.string();
-    fs::path exe_rel = get_executable_dir() / p;
+    fs::path exe_dir = get_executable_dir();
+    fs::path exe_rel = exe_dir / p;
     if (fs::exists(exe_rel, ec)) return exe_rel.string();
+    if (!default_subdir.empty() && (!p.has_parent_path() || p.parent_path().empty())) {
+        fs::path cwd_sub = fs::path(default_subdir) / p;
+        if (fs::exists(cwd_sub, ec)) return cwd_sub.string();
+        fs::path exe_sub = exe_dir / default_subdir / p;
+        if (fs::exists(exe_sub, ec)) return exe_sub.string();
+        return exe_sub.string();
+    }
     return exe_rel.string();
 }
 
@@ -227,25 +329,37 @@ std::string resolve_datagen_filename(const std::string& base,
                                      int tid,
                                      int total_threads,
                                      const std::string& default_ext,
-                                     bool force_ext) {
+                                     bool force_ext,
+                                     bool is_book) {
     namespace fs = std::filesystem;
     fs::path exe_dir = get_executable_dir();
+    const std::string default_dir = is_book ? "books" : "data";
+    const std::string default_stem = is_book ? "book" : "dataset";
     if (base.empty()) {
-        if (tid < 0) {
-            return (exe_dir / ("dataset" + default_ext)).string();
+        fs::path dir = exe_dir / default_dir;
+        if (tid < 0 || total_threads <= 1) {
+            return (dir / (default_stem + default_ext)).string();
         }
-        return (exe_dir / ("dataset_t" + std::to_string(tid) + default_ext)).string();
+        return (dir / (default_stem + "_t" + std::to_string(tid) + default_ext)).string();
     }
     std::error_code ec;
     fs::path p(base);
+    bool trailing_sep = (!base.empty() && (base.back() == '/' || base.back() == '\\'));
     if (!p.is_absolute()) {
-        p = exe_dir / p;
-    }
-    if (fs::is_directory(p, ec) || (!base.empty() && (base.back() == '/' || base.back() == '\\'))) {
-        if (tid < 0) {
-            return (p / ("dataset" + default_ext)).string();
+        fs::path direct = exe_dir / p;
+        if (trailing_sep || fs::is_directory(direct, ec)) {
+            p = direct;
+        } else if (!p.has_parent_path() || p.parent_path().empty()) {
+            p = exe_dir / default_dir / p;
+        } else {
+            p = direct;
         }
-        return (p / ("dataset_t" + std::to_string(tid) + default_ext)).string();
+    }
+    if (fs::is_directory(p, ec) || trailing_sep) {
+        if (tid < 0 || total_threads <= 1) {
+            return (p / (default_stem + default_ext)).string();
+        }
+        return (p / (default_stem + "_t" + std::to_string(tid) + default_ext)).string();
     }
     fs::path parent = p.parent_path();
     std::string stem = p.stem().string();
@@ -277,7 +391,7 @@ void print_datagen_help() {
         << "  --positions <N>            Target positions to generate (default: 1000)\n"
         << "  --games <N>                Target games to generate (default: 0 = unlimited)\n"
         << "  --hash <MiB>               Hash table size per worker in MiB (default: 16)\n"
-        << "  --output <path>            Output file or directory (relative to executable dir)\n"
+        << "  --output <path>            Output file or directory (defaults: books/ for books, data/ for training data)\n"
         << "  --utttn                    Write .utttn file(s) alongside .bin\n"
         << "  --strict-utttn             Write ONLY .utttn file(s), no .bin\n"
         << "  --plain-utttn              Write bare UTTTN lines (omit '| score | wdl')\n"
@@ -301,7 +415,7 @@ void print_datagen_help() {
 }
 
 bool load_book_utttns(const std::string& raw_path, GridSize grid, std::vector<std::string>& out) {
-    std::string resolved = resolve_input_path(raw_path);
+    std::string resolved = resolve_input_path(raw_path, "books");
     std::ifstream in(resolved);
     if (!in.is_open()) return false;
 
@@ -492,9 +606,10 @@ void run_final_utttn_check(const DatagenConfig& cfg,
     std::string final_out_desc;
 
     if (single_out) {
-        std::string out_fname = resolve_datagen_filename(cfg.output_path, -1, 1, ".utttn", true);
+        const bool book_mode = is_book_mode(cfg) || !cfg.filter_input_path.empty();
+        std::string out_fname = resolve_datagen_filename(cfg.output_path, -1, 1, ".utttn", true, book_mode);
         if (cfg.output_path.empty() && active_workers == 1 && !cfg.merge_output && cfg.filter_input_path.empty()) {
-            out_fname = resolve_datagen_filename(cfg.output_path, 0, 1, ".utttn", true);
+            out_fname = resolve_datagen_filename(cfg.output_path, 0, 1, ".utttn", true, book_mode);
         }
         ensure_parent_dir(out_fname);
         std::ofstream out(out_fname, std::ios::trunc);
@@ -569,7 +684,7 @@ void run_datagen_worker(const DatagenConfig& cfg,
 
     std::ofstream bin_out;
     if (emit_bin) {
-        std::string bin_fname = resolve_datagen_filename(cfg.output_path, tid, cfg.threads, ".bin", false);
+        std::string bin_fname = resolve_datagen_filename(cfg.output_path, tid, cfg.threads, ".bin", false, false);
         ensure_parent_dir(bin_fname);
         bin_out.open(bin_fname, std::ios::binary | std::ios::trunc);
         if (!bin_out.is_open()) {
@@ -581,7 +696,7 @@ void run_datagen_worker(const DatagenConfig& cfg,
 
     std::ofstream utttn_out;
     if (emit_utttn) {
-        std::string utttn_fname = resolve_datagen_filename(cfg.output_path, tid, cfg.threads, ".utttn", true);
+        std::string utttn_fname = resolve_datagen_filename(cfg.output_path, tid, cfg.threads, ".utttn", true, is_book_mode(cfg));
         ensure_parent_dir(utttn_fname);
         utttn_out.open(utttn_fname, std::ios::trunc);
         if (!utttn_out.is_open()) {
@@ -826,8 +941,10 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
         return;
     }
 
+    SleepInhibitor sleep_guard;
+
     if (!cfg.filter_input_path.empty()) {
-        std::string resolved_in = resolve_input_path(cfg.filter_input_path);
+        std::string resolved_in = resolve_input_path(cfg.filter_input_path, is_book_mode(cfg) ? "books" : "data");
         std::vector<std::string> files;
         files.push_back(resolved_in);
         run_final_utttn_check(cfg, files, 1);
@@ -855,10 +972,10 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
     std::cout << " hash=" << cfg.hash_mb
               << " grid=" << grid_to_string(cfg.grid);
     if (!cfg.strict_utttn) {
-        std::cout << " output=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".bin", false);
+        std::cout << " output=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".bin", false, false);
     }
     if (cfg.strict_utttn || cfg.write_utttn) {
-        std::cout << " utttn=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".utttn", true);
+        std::cout << " utttn=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".utttn", true, is_book_mode(cfg));
     }
     std::cout << std::endl;
 
@@ -887,7 +1004,7 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
         if (t_pos == 0 || t_games == 0) continue;
 
         if (cfg.write_utttn || cfg.strict_utttn) {
-            worker_utttn_files.push_back(resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".utttn", true));
+            worker_utttn_files.push_back(resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".utttn", true, is_book_mode(cfg)));
         }
 
         workers.emplace_back([&, t, t_pos, t_games]() {
