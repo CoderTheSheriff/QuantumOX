@@ -25,6 +25,8 @@ build/
 bin/
 obj/
 out/
+data/
+books/
 Debug/
 Release/
 
