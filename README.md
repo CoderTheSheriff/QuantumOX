@@ -1,3 +1,9 @@
+<p align="center">
+    <a href="https://github.com/official-quantumox/QuantumOX">
+        <img src="https://raw.githubusercontent.com/official-quantumox/.github/refs/heads/master/banner.svg" alt="QuantumOX Banner" width="700">
+    </a>
+</p>
+
 # QuantumOX
 
 QuantumOX is a free, strong Ultimate Tic-Tac-Toe engine that supports 3x3, 4x4, and 5x5 boards.
