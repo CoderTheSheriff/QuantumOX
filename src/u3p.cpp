@@ -403,7 +403,7 @@ void print_datagen_help() {
         << "  --verify-nodes <N>         Final check: search each unique position for N nodes\n"
         << "  --max-score <cb>           Final check: drop positions with |score| > cb\n"
         << "  --max-uncontested <N>      Final check: drop positions with >= N uncontested boards\n"
-        << "  --merge                    Final check: merge all thread .utttn outputs into one file\n"
+        << "  --merge                    Merge all thread .bin / .utttn outputs into one file\n"
         << "  --filter-input <path>      Skip generation and run final check on an existing .utttn file\n"
         << "  --help, -h                 Show this help message\n"
         << "\n"
@@ -667,6 +667,55 @@ void run_final_utttn_check(const DatagenConfig& cfg,
               << " kept=" << kept_total
               << " output=" << final_out_desc
               << " time=" << ms << "ms" << std::endl;
+}
+
+void merge_bin_outputs(const DatagenConfig& cfg, const std::vector<std::string>& input_files) {
+    namespace fs = std::filesystem;
+    if (input_files.size() <= 1) return;
+    std::string out_fname = resolve_datagen_filename(cfg.output_path, -1, 1, ".bin", false, false);
+    ensure_parent_dir(out_fname);
+
+    std::ofstream out(out_fname, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        std::cout << "info datagen error: failed to open merged bin file '" << out_fname << "'" << std::endl;
+        return;
+    }
+
+    std::vector<char> buf(1024 * 1024);
+    uint64_t total_bytes = 0;
+    for (const auto& f : input_files) {
+        if (f == out_fname) continue;
+        std::ifstream in(f, std::ios::binary);
+        if (!in.is_open()) {
+            std::cout << "info datagen warning: failed to read shard '" << f << "' during merge" << std::endl;
+            continue;
+        }
+        while (in) {
+            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            std::streamsize got = in.gcount();
+            if (got > 0) {
+                out.write(buf.data(), got);
+                total_bytes += static_cast<uint64_t>(got);
+            }
+        }
+    }
+    out.flush();
+    if (!out.good()) {
+        std::cout << "info datagen error: write failed while merging '" << out_fname << "'" << std::endl;
+        return;
+    }
+    out.close();
+
+    for (const auto& f : input_files) {
+        if (f != out_fname) {
+            std::error_code ec;
+            fs::remove(f, ec);
+        }
+    }
+
+    std::cout << "info Datagen merged " << input_files.size()
+              << " bin shards -> " << out_fname
+              << " (" << total_bytes << " bytes)" << std::endl;
 }
 
 void run_datagen_worker(const DatagenConfig& cfg,
@@ -991,6 +1040,7 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
     uint64_t games_rem = use_game_limit ? (cfg.games % static_cast<uint64_t>(cfg.threads)) : 0ULL;
 
     std::vector<std::thread> workers;
+    std::vector<std::string> worker_bin_files;
     std::vector<std::string> worker_utttn_files;
     workers.reserve(static_cast<size_t>(cfg.threads));
 
@@ -1003,6 +1053,9 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
             : std::numeric_limits<uint64_t>::max();
         if (t_pos == 0 || t_games == 0) continue;
 
+        if (!cfg.strict_utttn) {
+            worker_bin_files.push_back(resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".bin", false, false));
+        }
         if (cfg.write_utttn || cfg.strict_utttn) {
             worker_utttn_files.push_back(resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".utttn", true, is_book_mode(cfg)));
         }
@@ -1026,6 +1079,10 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
               << " positions=" << pos_done
               << " time=" << ms << "ms"
               << " pos/s=" << pps << std::endl;
+
+    if (cfg.merge_output && !cfg.strict_utttn && worker_bin_files.size() > 1) {
+        merge_bin_outputs(cfg, worker_bin_files);
+    }
 
     const bool need_final_check = (cfg.write_utttn || cfg.strict_utttn) &&
         (cfg.dedup || cfg.verify_nodes > 0 || cfg.min_fullmove > 0 || cfg.max_fullmove > 0 ||
