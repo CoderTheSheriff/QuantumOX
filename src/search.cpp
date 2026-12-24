@@ -1,7 +1,6 @@
 #include "search.h"
 
 #include "evaluate.h"
-#include "movegen.h"
 #include "nn3u.h"
 
 #include <algorithm>
@@ -711,14 +710,6 @@ SearchResult Searcher::search(Position& pos, const SearchLimits& limits, int tid
         result.best_move = MOVE_NONE;
         result.ponder_move = MOVE_NONE;
         result.score = SCORE_DRAW;
-        result.time_ms = elapsed_ms();
-        return result;
-    }
-
-    MoveList root_all;
-    MoveGen::generate_legal(pos, root_all);
-    if (root_all.empty()) {
-        result.best_move = MOVE_NONE;
         result.time_ms = elapsed_ms();
         return result;
     }
