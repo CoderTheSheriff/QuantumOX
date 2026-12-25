@@ -78,6 +78,7 @@ struct DatagenConfig {
     std::string output_path;
     std::string book_path;
     std::string filter_input_path;
+    std::string resume_path;
     GridSize grid = GRID_3X3;
     bool write_utttn = false;
     bool strict_utttn = false;
@@ -405,6 +406,7 @@ void print_datagen_help() {
         << "  --max-uncontested <N>      Final check: drop positions with >= N uncontested boards\n"
         << "  --merge                    Merge all thread .bin / .utttn outputs into one file\n"
         << "  --filter-input <path>      Skip generation and run final check on an existing .utttn file\n"
+        << "  --resume <folder>          Resume from existing .bin/.utttn files in folder and finish remaining positions\n"
         << "  --help, -h                 Show this help message\n"
         << "\n"
         << "Example opening book command:\n"
@@ -669,6 +671,88 @@ void run_final_utttn_check(const DatagenConfig& cfg,
               << " time=" << ms << "ms" << std::endl;
 }
 
+bool matches_resume_stem(const std::string& file_stem, const std::string& target_stem) {
+    if (target_stem.empty()) return true;
+    if (file_stem == target_stem) return true;
+    std::string prefix = target_stem + "_t";
+    if (file_stem.size() <= prefix.size()) return false;
+    if (file_stem.compare(0, prefix.size(), prefix) != 0) return false;
+    for (size_t i = prefix.size(); i < file_stem.size(); ++i) {
+        if (file_stem[i] < '0' || file_stem[i] > '9') return false;
+    }
+    return true;
+}
+
+void scan_and_repair_bin_file(const std::filesystem::path& p, uint64_t& out_positions, uint64_t& out_games) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    uint64_t file_size = fs::file_size(p, ec);
+    if (ec || file_size == 0) return;
+
+    std::ifstream in(p, std::ios::binary);
+    if (!in.is_open()) return;
+
+    uint64_t offset = 0;
+    uint64_t valid_bytes = 0;
+    DatagenGameHeader hdr{};
+    while (offset + sizeof(DatagenGameHeader) <= file_size) {
+        in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+        if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(DatagenGameHeader))) break;
+        if (hdr.magic[0] != 'Q' || hdr.magic[1] != 'O' || hdr.magic[2] != 'X' || hdr.magic[3] != 'D') break;
+        if (hdr.grid_n < 3 || hdr.grid_n > 5) break;
+        uint64_t n2 = static_cast<uint64_t>(hdr.grid_n) * static_cast<uint64_t>(hdr.grid_n);
+        uint64_t ply_bytes = sizeof(DatagenPlyPrefix) + 2ULL * n2 * sizeof(uint32_t);
+        uint64_t game_bytes = static_cast<uint64_t>(hdr.num_plies) * ply_bytes;
+        uint64_t next_off = offset + sizeof(DatagenGameHeader) + game_bytes;
+        if (next_off > file_size) break;
+        out_positions += static_cast<uint64_t>(hdr.num_plies);
+        out_games += 1ULL;
+        offset = next_off;
+        valid_bytes = offset;
+    }
+    in.close();
+
+    if (valid_bytes < file_size) {
+        fs::resize_file(p, valid_bytes, ec);
+    }
+}
+
+void scan_and_repair_utttn_file(const std::filesystem::path& p, uint64_t& out_positions) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    uint64_t file_size = fs::file_size(p, ec);
+    if (ec || file_size == 0) return;
+
+    std::ifstream in(p, std::ios::binary);
+    if (!in.is_open()) return;
+
+    std::string line;
+    std::string u;
+    std::string key;
+    std::string suffix;
+    int fm = 0;
+    uint64_t valid_bytes = 0;
+    while (std::getline(in, line)) {
+        bool had_nl = !in.eof();
+        std::streampos pos_after = in.tellg();
+        if (parse_utttn_line(line, u, key, fm, suffix)) {
+            ++out_positions;
+            if (pos_after >= 0) {
+                valid_bytes = static_cast<uint64_t>(pos_after);
+            } else if (!had_nl) {
+                valid_bytes = file_size;
+            }
+        } else if (!had_nl) {
+            break;
+        }
+    }
+    in.close();
+
+    if (valid_bytes < file_size) {
+        fs::resize_file(p, valid_bytes, ec);
+    }
+}
+
 void merge_bin_outputs(const DatagenConfig& cfg, const std::vector<std::string>& input_files) {
     namespace fs = std::filesystem;
     if (input_files.size() <= 1) return;
@@ -727,7 +811,8 @@ void run_datagen_worker(const DatagenConfig& cfg,
                         std::atomic<uint64_t>& global_games,
                         std::atomic<uint64_t>& next_report,
                         std::mutex& log_mutex,
-                        std::chrono::steady_clock::time_point start_tp) {
+                        std::chrono::steady_clock::time_point start_tp,
+                        uint64_t base_positions) {
     const bool emit_bin = !cfg.strict_utttn;
     const bool emit_utttn = cfg.write_utttn || cfg.strict_utttn;
 
@@ -735,7 +820,8 @@ void run_datagen_worker(const DatagenConfig& cfg,
     if (emit_bin) {
         std::string bin_fname = resolve_datagen_filename(cfg.output_path, tid, cfg.threads, ".bin", false, false);
         ensure_parent_dir(bin_fname);
-        bin_out.open(bin_fname, std::ios::binary | std::ios::trunc);
+        std::ios::openmode bin_mode = std::ios::binary | (cfg.resume_path.empty() ? std::ios::trunc : std::ios::app);
+        bin_out.open(bin_fname, bin_mode);
         if (!bin_out.is_open()) {
             std::lock_guard<std::mutex> lk(log_mutex);
             std::cout << "info datagen error: failed to open output file '" << bin_fname << "'" << std::endl;
@@ -747,7 +833,8 @@ void run_datagen_worker(const DatagenConfig& cfg,
     if (emit_utttn) {
         std::string utttn_fname = resolve_datagen_filename(cfg.output_path, tid, cfg.threads, ".utttn", true, is_book_mode(cfg));
         ensure_parent_dir(utttn_fname);
-        utttn_out.open(utttn_fname, std::ios::trunc);
+        std::ios::openmode utttn_mode = cfg.resume_path.empty() ? std::ios::trunc : std::ios::app;
+        utttn_out.open(utttn_fname, utttn_mode);
         if (!utttn_out.is_open()) {
             std::lock_guard<std::mutex> lk(log_mutex);
             std::cout << "info datagen error: failed to open output file '" << utttn_fname << "'" << std::endl;
@@ -889,7 +976,8 @@ void run_datagen_worker(const DatagenConfig& cfg,
                 int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - start_tp).count();
                 int64_t safe_ms = ms > 0 ? ms : 1;
-                uint64_t pps = (cur_pos * 1000ULL) / static_cast<uint64_t>(safe_ms);
+                uint64_t gen_pos = (cur_pos > base_positions) ? (cur_pos - base_positions) : 0ULL;
+                uint64_t pps = (gen_pos * 1000ULL) / static_cast<uint64_t>(safe_ms);
                 std::lock_guard<std::mutex> lk(log_mutex);
                 std::cout << "info datagen positions=" << cur_pos;
                 if (cfg.has_positions || !cfg.has_games) {
@@ -949,6 +1037,8 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
             cfg.book_path = tokens[++i];
         } else if (f == "--filter-input" && i + 1 < tokens.size()) {
             cfg.filter_input_path = tokens[++i];
+        } else if (f == "--resume" && i + 1 < tokens.size()) {
+            cfg.resume_path = tokens[++i];
         } else if (f == "--utttn") {
             cfg.write_utttn = true;
         } else if (f == "--strict-utttn") {
@@ -1012,73 +1102,192 @@ void run_datagen(const std::vector<std::string>& tokens, GridSize current_grid) 
     const bool use_pos_limit = cfg.has_positions || !cfg.has_games;
     const bool use_game_limit = cfg.has_games;
 
-    std::cout << "info Starting datagen: threads=" << cfg.threads
-              << " nodes=" << cfg.nodes;
-    if (use_pos_limit) std::cout << " positions=" << cfg.positions;
-    if (use_game_limit) std::cout << " games=" << cfg.games;
-    std::cout << " random_plies=" << cfg.rand_plies_min;
-    if (cfg.rand_plies_max != cfg.rand_plies_min) std::cout << "-" << cfg.rand_plies_max;
-    std::cout << " hash=" << cfg.hash_mb
-              << " grid=" << grid_to_string(cfg.grid);
-    if (!cfg.strict_utttn) {
-        std::cout << " output=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".bin", false, false);
+    uint64_t existing_pos = 0;
+    uint64_t existing_games = 0;
+    std::vector<std::string> existing_bin_files;
+    std::vector<std::string> existing_utttn_files;
+
+    if (!cfg.resume_path.empty()) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::path rdir(resolve_input_path(cfg.resume_path));
+        fs::path abs_rdir = fs::weakly_canonical(rdir, ec);
+        if (!ec && !abs_rdir.empty()) rdir = abs_rdir;
+        else {
+            ec.clear();
+            abs_rdir = fs::absolute(rdir, ec);
+            if (!ec && !abs_rdir.empty()) rdir = abs_rdir;
+        }
+        if (fs::is_regular_file(rdir, ec)) {
+            if (cfg.output_path.empty()) {
+                cfg.output_path = rdir.string();
+            }
+            rdir = rdir.parent_path();
+        }
+        if (cfg.output_path.empty()) {
+            std::string dir_str = rdir.string();
+            if (!dir_str.empty() && dir_str.back() != '/' && dir_str.back() != '\\') {
+                dir_str.push_back('/');
+            }
+            cfg.output_path = dir_str;
+        } else {
+            fs::path op(cfg.output_path);
+            if (!op.is_absolute() && (!op.has_parent_path() || op.parent_path().empty())) {
+                cfg.output_path = (rdir / op).string();
+            }
+        }
+
+        std::string target_stem;
+        if (!cfg.output_path.empty()) {
+            fs::path op(cfg.output_path);
+            bool op_is_dir = fs::is_directory(op, ec) || cfg.output_path.back() == '/' || cfg.output_path.back() == '\\';
+            if (!op_is_dir) {
+                target_stem = op.stem().string();
+            }
+        }
+
+        uint64_t bin_pos = 0;
+        uint64_t bin_games = 0;
+        uint64_t utttn_pos = 0;
+
+        if (fs::exists(rdir, ec) && fs::is_directory(rdir, ec)) {
+            std::vector<fs::path> entries;
+            for (const auto& ent : fs::directory_iterator(rdir, ec)) {
+                if (ent.is_regular_file(ec)) {
+                    entries.push_back(ent.path());
+                }
+            }
+            std::sort(entries.begin(), entries.end());
+
+            for (const auto& ep : entries) {
+                std::string ext = ep.extension().string();
+                std::string stem = ep.stem().string();
+                if (!matches_resume_stem(stem, target_stem)) continue;
+                if (ext == ".bin") {
+                    scan_and_repair_bin_file(ep, bin_pos, bin_games);
+                    existing_bin_files.push_back(ep.string());
+                } else if (ext == ".utttn") {
+                    scan_and_repair_utttn_file(ep, utttn_pos);
+                    existing_utttn_files.push_back(ep.string());
+                }
+            }
+        }
+
+        if (cfg.strict_utttn) {
+            existing_pos = utttn_pos;
+        } else if (!existing_bin_files.empty()) {
+            existing_pos = bin_pos;
+            existing_games = bin_games;
+        } else {
+            existing_pos = utttn_pos;
+        }
+
+        size_t found_files = cfg.strict_utttn ? existing_utttn_files.size()
+                                              : (!existing_bin_files.empty() ? existing_bin_files.size() : existing_utttn_files.size());
+        std::cout << "info datagen resume: found " << existing_pos << " positions (" << existing_games
+                  << " games) across " << found_files << " file(s) in '" << rdir.string() << "'" << std::endl;
     }
-    if (cfg.strict_utttn || cfg.write_utttn) {
-        std::cout << " utttn=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".utttn", true, is_book_mode(cfg));
-    }
-    std::cout << std::endl;
 
-    auto t0 = std::chrono::steady_clock::now();
-    std::atomic<uint64_t> total_pos{0};
-    std::atomic<uint64_t> total_games{0};
-    std::atomic<uint64_t> next_report{100};
-    std::mutex log_mutex;
+    uint64_t rem_positions = use_pos_limit ? ((cfg.positions > existing_pos) ? (cfg.positions - existing_pos) : 0ULL) : 0ULL;
+    uint64_t rem_games = use_game_limit ? ((cfg.games > existing_games) ? (cfg.games - existing_games) : 0ULL) : 0ULL;
 
-    uint64_t pos_per_t = use_pos_limit ? (cfg.positions / static_cast<uint64_t>(cfg.threads)) : 0ULL;
-    uint64_t pos_rem = use_pos_limit ? (cfg.positions % static_cast<uint64_t>(cfg.threads)) : 0ULL;
-    uint64_t games_per_t = use_game_limit ? (cfg.games / static_cast<uint64_t>(cfg.threads)) : 0ULL;
-    uint64_t games_rem = use_game_limit ? (cfg.games % static_cast<uint64_t>(cfg.threads)) : 0ULL;
+    std::vector<std::string> worker_bin_files = existing_bin_files;
+    std::vector<std::string> worker_utttn_files = existing_utttn_files;
 
-    std::vector<std::thread> workers;
-    std::vector<std::string> worker_bin_files;
-    std::vector<std::string> worker_utttn_files;
-    workers.reserve(static_cast<size_t>(cfg.threads));
+    auto add_unique_path = [](std::vector<std::string>& vec, const std::string& p) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::path norm_p = fs::weakly_canonical(fs::path(p), ec);
+        std::string key_p = (!ec && !norm_p.empty()) ? norm_p.string() : p;
+        for (const auto& ex : vec) {
+            std::error_code ec2;
+            fs::path norm_ex = fs::weakly_canonical(fs::path(ex), ec2);
+            std::string key_ex = (!ec2 && !norm_ex.empty()) ? norm_ex.string() : ex;
+            if (key_ex == key_p) return;
+        }
+        vec.push_back(p);
+    };
 
-    for (int t = 0; t < cfg.threads; ++t) {
-        uint64_t t_pos = use_pos_limit
-            ? (pos_per_t + (static_cast<uint64_t>(t) < pos_rem ? 1ULL : 0ULL))
-            : std::numeric_limits<uint64_t>::max();
-        uint64_t t_games = use_game_limit
-            ? (games_per_t + (static_cast<uint64_t>(t) < games_rem ? 1ULL : 0ULL))
-            : std::numeric_limits<uint64_t>::max();
-        if (t_pos == 0 || t_games == 0) continue;
+    const bool target_already_met = !cfg.resume_path.empty() &&
+        ((use_pos_limit && rem_positions == 0) || (use_game_limit && rem_games == 0));
 
+    if (target_already_met) {
+        std::cout << "info datagen resume: target already reached (" << existing_pos
+                  << "/" << cfg.positions << " positions)" << std::endl;
+    } else {
+        std::cout << "info Starting datagen: threads=" << cfg.threads
+                  << " nodes=" << cfg.nodes;
+        if (use_pos_limit) {
+            std::cout << " positions=" << cfg.positions;
+            if (existing_pos > 0) std::cout << " remaining=" << rem_positions;
+        }
+        if (use_game_limit) {
+            std::cout << " games=" << cfg.games;
+            if (existing_games > 0) std::cout << " remaining_games=" << rem_games;
+        }
+        std::cout << " random_plies=" << cfg.rand_plies_min;
+        if (cfg.rand_plies_max != cfg.rand_plies_min) std::cout << "-" << cfg.rand_plies_max;
+        std::cout << " hash=" << cfg.hash_mb
+                  << " grid=" << grid_to_string(cfg.grid);
         if (!cfg.strict_utttn) {
-            worker_bin_files.push_back(resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".bin", false, false));
+            std::cout << " output=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".bin", false, false);
         }
-        if (cfg.write_utttn || cfg.strict_utttn) {
-            worker_utttn_files.push_back(resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".utttn", true, is_book_mode(cfg)));
+        if (cfg.strict_utttn || cfg.write_utttn) {
+            std::cout << " utttn=" << resolve_datagen_filename(cfg.output_path, 0, cfg.threads, ".utttn", true, is_book_mode(cfg));
+        }
+        std::cout << std::endl;
+
+        auto t0 = std::chrono::steady_clock::now();
+        std::atomic<uint64_t> total_pos{existing_pos};
+        std::atomic<uint64_t> total_games{existing_games};
+        std::atomic<uint64_t> next_report{existing_pos + 100ULL};
+        std::mutex log_mutex;
+
+        uint64_t pos_per_t = use_pos_limit ? (rem_positions / static_cast<uint64_t>(cfg.threads)) : 0ULL;
+        uint64_t pos_rem = use_pos_limit ? (rem_positions % static_cast<uint64_t>(cfg.threads)) : 0ULL;
+        uint64_t games_per_t = use_game_limit ? (rem_games / static_cast<uint64_t>(cfg.threads)) : 0ULL;
+        uint64_t games_rem = use_game_limit ? (rem_games % static_cast<uint64_t>(cfg.threads)) : 0ULL;
+
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<size_t>(cfg.threads));
+
+        for (int t = 0; t < cfg.threads; ++t) {
+            uint64_t t_pos = use_pos_limit
+                ? (pos_per_t + (static_cast<uint64_t>(t) < pos_rem ? 1ULL : 0ULL))
+                : std::numeric_limits<uint64_t>::max();
+            uint64_t t_games = use_game_limit
+                ? (games_per_t + (static_cast<uint64_t>(t) < games_rem ? 1ULL : 0ULL))
+                : std::numeric_limits<uint64_t>::max();
+            if (t_pos == 0 || t_games == 0) continue;
+
+            if (!cfg.strict_utttn) {
+                add_unique_path(worker_bin_files, resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".bin", false, false));
+            }
+            if (cfg.write_utttn || cfg.strict_utttn) {
+                add_unique_path(worker_utttn_files, resolve_datagen_filename(cfg.output_path, t, cfg.threads, ".utttn", true, is_book_mode(cfg)));
+            }
+
+            workers.emplace_back([&, t, t_pos, t_games]() {
+                run_datagen_worker(cfg, t, t_pos, t_games, book_positions, total_pos, total_games, next_report, log_mutex, t0, existing_pos);
+            });
         }
 
-        workers.emplace_back([&, t, t_pos, t_games]() {
-            run_datagen_worker(cfg, t, t_pos, t_games, book_positions, total_pos, total_games, next_report, log_mutex, t0);
-        });
+        for (auto& th : workers) {
+            if (th.joinable()) th.join();
+        }
+
+        auto t1 = std::chrono::steady_clock::now();
+        int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        int64_t safe_ms = ms > 0 ? ms : 1;
+        uint64_t pos_done = total_pos.load();
+        uint64_t gen_pos = (pos_done > existing_pos) ? (pos_done - existing_pos) : 0ULL;
+        uint64_t pps = (gen_pos * 1000ULL) / static_cast<uint64_t>(safe_ms);
+
+        std::cout << "info Datagen complete: games=" << total_games.load()
+                  << " positions=" << pos_done
+                  << " time=" << ms << "ms"
+                  << " pos/s=" << pps << std::endl;
     }
-
-    for (auto& th : workers) {
-        if (th.joinable()) th.join();
-    }
-
-    auto t1 = std::chrono::steady_clock::now();
-    int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-    int64_t safe_ms = ms > 0 ? ms : 1;
-    uint64_t pos_done = total_pos.load();
-    uint64_t pps = (pos_done * 1000ULL) / static_cast<uint64_t>(safe_ms);
-
-    std::cout << "info Datagen complete: games=" << total_games.load()
-              << " positions=" << pos_done
-              << " time=" << ms << "ms"
-              << " pos/s=" << pps << std::endl;
 
     if (cfg.merge_output && !cfg.strict_utttn && worker_bin_files.size() > 1) {
         merge_bin_outputs(cfg, worker_bin_files);
